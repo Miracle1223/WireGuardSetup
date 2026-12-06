@@ -36,12 +36,26 @@ VPS_NAME="W-Kansas-1"
 # Edit ONCE with your full family/device list. Same list on every VPS.
 # Naming convention: <person>-<device>, e.g. dad-laptop, mom-phone.
 USERNAMES=(
+  "AAA"
+  "Akira"
+  "Alpha"
+  "Bismarck"
+  "Draco"
+  "Gru"
+  "Hiss"
+  "Incredible"
+  "Max"
   "Miracle"
+  "Navi"
+  "Orion"
+  "Pie"
+  "Pig"
+  "Proteus"
   "Shark"
+  "Teddy"
+  "Tiger"
   "Tom"
   "XXX"
-  "AAA"
-  # ... add your 20 entries here
 )
 # ===============================================================
 
