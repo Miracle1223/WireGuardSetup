@@ -27,7 +27,7 @@ set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-INSTALLER_URL="https://raw.githubusercontent.com/Miracle1223/WireGuardSetup/09743b97360db9c375631d2b25f2cf03d0de23d9/wireguard-install.sh"
+INSTALLER_URL="https://raw.githubusercontent.com/Miracle1223/WireGuardSetup/e9f9caebfc8321f67b7f14e0a40d2e3643c716dd/wireguard-install.sh"
 
 # ======================== CONFIGURATION ========================
 # Edit per VPS. Alphanumeric + dash/underscore only. No spaces.
