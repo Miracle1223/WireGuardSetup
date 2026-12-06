@@ -152,12 +152,8 @@ chmod 700 "$CONFIGS_DIR"
 
 # ---- Helpers to read server config ----
 
-get_server_private_key() {
-  awk -F' *= *' '/^\[Interface\]/{f=1} /^\[Peer\]/{f=0} f && /^PrivateKey/{print $2}' "$WG_CONF" | tail -1
-}
-
 get_server_public_key() {
-  get_server_private_key | wg pubkey
+  wg show "$WG_IFACE" public-key
 }
 
 get_server_subnet() {
