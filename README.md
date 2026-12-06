@@ -3,9 +3,11 @@
 This repository provides:
 
 - `wireguard-install.sh`: installs and configures a WireGuard server.
-- `wg-client-manager.sh`: adds, lists, and removes managed client configurations.
+- `openvpn-install.sh`: installs and manages an OpenVPN server and its client certificates.
+- `wg-client-manager.sh`: manages WireGuard and OpenVPN client configurations.
 
-The scripts support Ubuntu and Debian VPS hosts. Run them as root or with `sudo`.
+The documented setup targets Ubuntu VPS hosts. Run the scripts as root or with
+`sudo`.
 
 ## Ubuntu VPS setup
 
@@ -17,31 +19,27 @@ Ubuntu 22.04 and 24.04 are recommended.
 ssh root@YOUR_VPS_IP
 ```
 
-### 2. Download both scripts
+### 2. Download the repository scripts
 
 ```bash
 apt-get update
-apt-get install -y curl
+apt-get install -y curl git
 git clone https://github.com/Miracle1223/WireGuardSetup.git
 cd WireGuardSetup
-chmod 700 wireguard-install.sh wg-client-manager.sh
+chmod 700 wireguard-install.sh openvpn-install.sh wg-client-manager.sh
 ```
 
-If Git is not installed:
+### 3. Install and configure WireGuard (optional)
 
-```bash
-apt-get install -y git
-git clone https://github.com/Miracle1223/WireGuardSetup.git
-cd WireGuardSetup
-```
-
-### 3. Install and configure WireGuard
+If you plan to create WireGuard profiles, install the server now:
 
 ```bash
 sudo ./wireguard-install.sh
 ```
 
-Follow the prompts. At the end, enter the name of the first client.
+Follow the prompts. The installer will create an initial client profile. If
+you only plan to use OpenVPN, skip this step; the manager can install OpenVPN
+when you first choose its client option.
 
 The server configuration is stored at:
 
@@ -60,28 +58,42 @@ Set `VPS_NAME` to a unique name for this server, for example `W-Kansas-1`. Set
 `USERNAMES` to the family or device names that should be available in the menu.
 Names may contain only letters, numbers, dashes, and underscores.
 
-### 5. Run the client manager
+### 5. Manage WireGuard and OpenVPN clients
 
 ```bash
 sudo ./wg-client-manager.sh
 ```
 
-Use menu option 1 to add a client. Configurations are stored under:
+Choose **Add a WireGuard client config** or **Add an OpenVPN client config**.
+You can create either or both types for the same username. The first OpenVPN
+client request asks before installing OpenVPN and launches its setup wizard;
+the wizard skips creating an extra unmanaged client. WireGuard is only required
+when choosing a WireGuard action.
+
+Both kinds of client profiles are stored under:
 
 ```text
 /root/wg-client-manager/configs-<VPS_NAME>/
 ```
 
-The directory and generated client files use owner-only permissions.
+The directory and generated `.conf` and `.ovpn` profiles use owner-only
+permissions. The manager's encrypted archive includes both types.
+
+The bundled OpenVPN installer is from upstream commit
+`856a8f54350f4e4bd26ffba034275fd5f981a1a6` and is distributed under the MIT
+license in `OPENVPN-MIT-LICENSE.txt`. Its Easy-RSA download is pinned and
+SHA-256 verified by the installer.
+
+## OpenVPN firewall
+
+OpenVPN's setup wizard defaults to UDP port 1194. If your VPS provider has a
+separate firewall, allow inbound UDP on the OpenVPN port selected during setup.
 
 ## Manager behavior when WireGuard is missing
 
-When `wg-client-manager.sh` is run as root and WireGuard is not installed, the
-script asks before running the repository's local `wireguard-install.sh`.
-
-If the manager is copied alone, it downloads the installer from this repository
-and asks for confirmation before execution. It is strongly recommended to keep
-both scripts together and install from a pinned release or verified Git commit.
+When you choose a WireGuard action and WireGuard is not installed or configured,
+the manager asks before running this repository's WireGuard installer. Keep the
+installer scripts and MIT license file alongside the manager.
 
 ## Windows VPS or Windows client
 
@@ -93,14 +105,15 @@ one of these supported designs:
 3. If the VPS is Windows-native, use a manually reviewed native WireGuard setup
    instead of these Bash scripts.
 
-On a Windows 10/11 computer or Windows VPS acting as a client:
+For a Windows computer or Windows VPS acting as a client:
 
-1. Install the official WireGuard app:
+1. For a WireGuard `.conf` profile, install the official WireGuard app:
    <https://www.wireguard.com/install/>
-2. Copy the generated `.conf` file to the Windows computer using a secure
-   transfer method.
-3. Open the WireGuard app and choose **Add Tunnel** -> **Add from file**.
-4. Activate the tunnel.
+2. For an OpenVPN `.ovpn` profile, install OpenVPN Connect:
+   <https://openvpn.net/client/>
+3. Copy the generated profile to the Windows computer using a secure transfer
+   method.
+4. Import it into the matching app and activate the tunnel.
 
 Do not send private-key configuration files over an untrusted channel.
 

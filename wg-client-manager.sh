@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 #
 # wg-client-manager.sh
-# Semi-manual WireGuard client config manager for a multi-VPS family setup.
+# WireGuard and OpenVPN client config manager for a multi-VPS family setup.
 #
 # Usage:
-#   1. Set up the WireGuard server on each VPS first.
-#      Place this script beside wireguard-install.sh, or clone this repository.
+#   1. Run this manager on each VPS. It asks before installing a missing protocol.
+#      Keep this script beside both installers, or clone this repository.
 #   2. Copy THIS script to each VPS.
 #   3. Edit VPS_NAME below to match this VPS (e.g. "vps1-nyc"). Different per VPS.
 #   4. Edit USERNAMES below ONCE with your full family/device list. Same on every VPS.
 #   5. Run:  sudo ./wg-client-manager.sh
-#   6. Menu -> Add -> pick a username -> generates <username>-<vps_name>.conf
-#   7. Repeat for every device that should use THIS VPS.
+#   6. Choose the protocol, then pick a username to generate its client profile.
+#   7. Repeat for every device and protocol that should use THIS VPS.
 #   8. Run the same script on each of your other VPS (just change VPS_NAME).
 #
-# Output: configs land in /root/wg-client-manager/configs-<vps_name>/<username>-<vps_name>.conf
+# Output: profiles land in /root/wg-client-manager/configs-<vps_name>/
 #
 # Notes / limitations:
-#   - IPv4 only for client addresses (works for 99% of cases; IPv6 not handled).
-#   - No PresharedKey (could be added later).
-#   - If WireGuard is missing, this script offers to run wireguard-install.sh.
+#   - WireGuard client addresses are allocated from the configured IPv4 subnet.
+#   - WireGuard peers do not use PresharedKey.
+#   - OpenVPN server/certificate operations use the bundled OpenVPN installer.
+#   - Missing protocol servers are installed only after confirmation.
 #   - This script does NOT configure multiple VPS at once. Run it on each VPS.
 #
 
@@ -63,60 +64,11 @@ USERNAMES=(
 WG_IFACE="${WG_IFACE:-wg0}"
 WG_CONF="/etc/wireguard/${WG_IFACE}.conf"
 CONFIGS_DIR="/root/wg-client-manager/configs-${VPS_NAME}"
+OPENVPN_INSTALLER="${SCRIPT_DIR}/openvpn-install.sh"
 
 # ---- Safety checks ----
 if [ "$(id -u)" -ne 0 ]; then
   echo "ERROR: Run as root (sudo ./wg-client-manager.sh)" >&2
-  exit 1
-fi
-
-if ! command -v wg >/dev/null 2>&1; then
-  echo "WireGuard is not installed."
-  read -rp "Install WireGuard using this repository's installer? [y/N] " install_confirm
-  if [[ ! "$install_confirm" =~ ^[Yy]$ ]]; then
-    echo "Cancelled." >&2
-    exit 1
-  fi
-
-  local_installer="${SCRIPT_DIR}/wireguard-install.sh"
-  if [ -f "$local_installer" ]; then
-    installer="$local_installer"
-  else
-    if ! command -v curl >/dev/null 2>&1; then
-      echo "ERROR: curl is required to download the installer." >&2
-      exit 1
-    fi
-    temp_dir="$(mktemp -d)"
-    trap 'rm -rf -- "$temp_dir"' EXIT
-    installer="${temp_dir}/wireguard-install.sh"
-    echo "Downloading installer from the WireGuardSetup repository..."
-    curl --fail --location --proto '=https' --tlsv1.2 \
-      --output "$installer" "$INSTALLER_URL"
-  fi
-
-  chmod 700 "$installer"
-  bash "$installer"
-fi
-
-if ! command -v wg >/dev/null 2>&1; then
-  echo "ERROR: WireGuard installation did not provide the wg command." >&2
-  exit 1
-fi
-
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "ERROR: python3 required (used to safely edit the server config)." >&2
-  echo "Install with: apt install -y python3" >&2
-  exit 1
-fi
-
-if [ ! -f "$WG_CONF" ]; then
-  echo "ERROR: $WG_CONF not found. Set up the WireGuard server first." >&2
-  exit 1
-fi
-
-if ! wg show "$WG_IFACE" >/dev/null 2>&1; then
-  echo "ERROR: WireGuard interface ${WG_IFACE} is not running." >&2
-  echo "Start it with: systemctl start wg-quick@${WG_IFACE}" >&2
   exit 1
 fi
 
@@ -149,6 +101,76 @@ if [ -L "$CONFIGS_DIR" ]; then
 fi
 mkdir -p "$CONFIGS_DIR"
 chmod 700 "$CONFIGS_DIR"
+
+ensure_wireguard() {
+  local installer temp_dir
+  if ! command -v wg >/dev/null 2>&1 || [ ! -f "$WG_CONF" ]; then
+    echo "WireGuard is not installed or configured for ${WG_IFACE}."
+    read -rp "Run this repository's WireGuard installer now? [y/N] " install_confirm
+    if [[ ! "$install_confirm" =~ ^[Yy]$ ]]; then
+      echo "Cancelled."
+      return 1
+    fi
+
+    installer="${SCRIPT_DIR}/wireguard-install.sh"
+    if [ ! -f "$installer" ]; then
+      if ! command -v curl >/dev/null 2>&1; then
+        echo "ERROR: curl is required to download the WireGuard installer." >&2
+        return 1
+      fi
+      temp_dir="$(mktemp -d)"
+      trap 'rm -rf -- "$temp_dir"' EXIT
+      installer="${temp_dir}/wireguard-install.sh"
+      echo "Downloading the pinned WireGuardSetup installer..."
+      curl --fail --location --proto '=https' --tlsv1.2 \
+        --output "$installer" "$INSTALLER_URL"
+    fi
+    chmod 700 "$installer"
+    if ! bash "$installer"; then
+      echo "ERROR: WireGuard installer failed." >&2
+      return 1
+    fi
+  fi
+
+  if ! command -v wg >/dev/null 2>&1 || [ ! -f "$WG_CONF" ]; then
+    echo "ERROR: WireGuard is not installed or configured for ${WG_IFACE}." >&2
+    return 1
+  fi
+  if ! wg show "$WG_IFACE" >/dev/null 2>&1; then
+    echo "ERROR: WireGuard interface ${WG_IFACE} is not running." >&2
+    echo "Start it with: systemctl start wg-quick@${WG_IFACE}" >&2
+    return 1
+  fi
+  return 0
+}
+
+ensure_openvpn() {
+  if [ -f /etc/openvpn/server/server.conf ]; then
+    return 0
+  fi
+  if [ ! -f "$OPENVPN_INSTALLER" ]; then
+    echo "ERROR: OpenVPN installer is missing: ${OPENVPN_INSTALLER}" >&2
+    return 1
+  fi
+
+  echo "OpenVPN is not installed."
+  read -rp "Install and configure OpenVPN now? [y/N] " install_confirm
+  if [[ ! "$install_confirm" =~ ^[Yy]$ ]]; then
+    echo "Cancelled."
+    return 1
+  fi
+
+  echo "The installer will run its setup wizard and skip creating an extra client."
+  if ! bash "$OPENVPN_INSTALLER" install --interactive --no-client; then
+    echo "ERROR: OpenVPN installer failed." >&2
+    return 1
+  fi
+  if [ ! -f /etc/openvpn/server/server.conf ]; then
+    echo "ERROR: OpenVPN installation did not create its server configuration." >&2
+    return 1
+  fi
+  return 0
+}
 
 # ---- Helpers to read server config ----
 
@@ -207,7 +229,7 @@ get_server_public_ip() {
 
 list_existing_configs() {
   echo
-  echo "=== Existing client configs on ${VPS_NAME} ==="
+  echo "=== Existing WireGuard configs on ${VPS_NAME} ==="
   local found=0
   shopt -s nullglob
   for f in "$CONFIGS_DIR"/*.conf; do
@@ -221,6 +243,7 @@ list_existing_configs() {
 }
 
 show_server_info() {
+  ensure_wireguard || return
   echo
   echo "=== Server info: ${VPS_NAME} ==="
   echo "  Interface:       ${WG_IFACE}"
@@ -241,6 +264,7 @@ show_server_info() {
 }
 
 add_client_config() {
+  ensure_wireguard || return
   echo
   echo "=== Add a client config on ${VPS_NAME} ==="
   echo "Pick a username from the list:"
@@ -335,6 +359,54 @@ add_client_config() {
   echo "  Server key:  ${server_pubkey}"
 }
 
+add_openvpn_client_config() {
+  ensure_openvpn || return
+
+  echo
+  echo "=== Add an OpenVPN client config on ${VPS_NAME} ==="
+  echo "Pick a username from the list:"
+
+  PS3="Enter number (or 0 to cancel): "
+  local username
+  select username in "${USERNAMES[@]}"; do
+    if [ -z "$username" ]; then
+      if [ "${REPLY:-}" = "0" ] || [ "${REPLY:-}" = "q" ]; then
+        echo "Cancelled."
+        return
+      fi
+      echo "Invalid choice, try again."
+      continue
+    fi
+    break
+  done
+
+  local out_file="${CONFIGS_DIR}/${username}-${VPS_NAME}.ovpn"
+  if [ -e "$out_file" ]; then
+    echo "ERROR: OpenVPN config already exists: ${out_file}" >&2
+    echo "Revoke the existing OpenVPN client before creating another one." >&2
+    return 1
+  fi
+
+  if ! bash "$OPENVPN_INSTALLER" client add "$username" --output "$out_file"; then
+    echo "ERROR: Failed to create the OpenVPN client config for ${username}." >&2
+    return 1
+  fi
+  if [ ! -f "$out_file" ]; then
+    echo "ERROR: OpenVPN did not create the expected profile: ${out_file}" >&2
+    return 1
+  fi
+  chmod 600 "$out_file"
+  echo "Created: ${out_file}"
+}
+
+list_openvpn_clients() {
+  if [ ! -f /etc/openvpn/server/server.conf ]; then
+    echo "OpenVPN is not installed. Choose 'Add an OpenVPN client config' to install it."
+    return
+  fi
+  bash "$OPENVPN_INSTALLER" client list
+}
+
 remove_peer_from_server() {
   local pubkey="$1"
 
@@ -377,8 +449,15 @@ PY
 }
 
 remove_client_config() {
+  ensure_wireguard || return
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 required to safely edit the WireGuard server config." >&2
+    echo "Install with: apt install -y python3" >&2
+    return 1
+  fi
+
   echo
-  echo "=== Remove a client config on ${VPS_NAME} ==="
+  echo "=== Revoke a WireGuard client on ${VPS_NAME} ==="
   local files=()
   shopt -s nullglob
   for f in "$CONFIGS_DIR"/*.conf; do
@@ -420,12 +499,55 @@ remove_client_config() {
   echo "  Deleted: ${choice}"
 }
 
+remove_openvpn_client_config() {
+  if [ ! -f /etc/openvpn/server/server.conf ]; then
+    echo "OpenVPN is not installed."
+    return
+  fi
+
+  echo
+  echo "=== Revoke an OpenVPN client on ${VPS_NAME} ==="
+  bash "$OPENVPN_INSTALLER" client list
+  echo
+  echo "Pick the username to revoke:"
+
+  PS3="Enter number (or 0 to cancel): "
+  local username
+  select username in "${USERNAMES[@]}"; do
+    if [ -z "$username" ]; then
+      if [ "${REPLY:-}" = "0" ] || [ "${REPLY:-}" = "q" ]; then
+        echo "Cancelled."
+        return
+      fi
+      echo "Invalid choice, try again."
+      continue
+    fi
+    break
+  done
+
+  read -rp "Revoke OpenVPN access for ${username}? [y/N] " confirm
+  if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+    echo "Cancelled."
+    return
+  fi
+
+  if bash "$OPENVPN_INSTALLER" client revoke "$username" --force; then
+    rm -f -- "${CONFIGS_DIR}/${username}-${VPS_NAME}.ovpn"
+    echo "Revoked OpenVPN client: ${username}"
+  else
+    echo "ERROR: Failed to revoke OpenVPN client ${username}." >&2
+    return 1
+  fi
+}
+
 package_configs() {
   echo
   echo "=== Package configs into an encrypted GPG archive ==="
   shopt -s nullglob
   local count=0
-  for f in "$CONFIGS_DIR"/*.conf; do count=$((count+1)); done
+  for f in "$CONFIGS_DIR"/*.conf "$CONFIGS_DIR"/*.ovpn; do
+    [ -f "$f" ] && count=$((count+1))
+  done
   shopt -u nullglob
 
   if [ "$count" -eq 0 ]; then
@@ -474,15 +596,18 @@ main() {
   while true; do
     echo
     echo "================================================"
-    echo "  WireGuard client manager"
+    echo "  VPN client manager"
     echo "  VPS: ${VPS_NAME}    Interface: ${WG_IFACE}"
     echo "================================================"
-    echo "  1) Add a client config"
-    echo "  2) List existing configs"
-    echo "  3) Remove a client config"
+    echo "  1) Add a WireGuard client config"
+    echo "  2) List WireGuard configs"
+    echo "  3) Revoke a WireGuard client"
     echo "  4) Package configs into an encrypted GPG archive"
-    echo "  5) Show server info"
-    echo "  6) Quit"
+    echo "  5) Show WireGuard server info"
+    echo "  6) Add an OpenVPN client config"
+    echo "  7) List OpenVPN clients"
+    echo "  8) Revoke an OpenVPN client"
+    echo "  9) Quit"
     echo "================================================"
     read -rp "Choice: " choice
     case "$choice" in
@@ -491,7 +616,10 @@ main() {
       3) remove_client_config ;;
       4) package_configs ;;
       5) show_server_info ;;
-      6) echo "Bye."; exit 0 ;;
+      6) add_openvpn_client_config ;;
+      7) list_openvpn_clients ;;
+      8) remove_openvpn_client_config ;;
+      9) echo "Bye."; exit 0 ;;
       *) echo "Invalid choice." ;;
     esac
   done
