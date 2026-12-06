@@ -2286,6 +2286,7 @@ function installOpenVPNRepo() {
 		if ! run_cmd "Downloading OpenVPN GPG key" curl -fsSL https://swupdate.openvpn.net/repos/repo-public.gpg -o /etc/apt/keyrings/openvpn-repo-public.asc; then
 			log_fatal "Failed to download OpenVPN repository GPG key"
 		fi
+		run_cmd_fatal "Setting OpenVPN GPG key permissions" chmod 0644 /etc/apt/keyrings/openvpn-repo-public.asc
 
 		# Add repository - using stable release
 		echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/openvpn-repo-public.asc] ${repo_url} ${VERSION_CODENAME} main" >"$repo_list"
