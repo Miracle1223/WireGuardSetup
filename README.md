@@ -117,6 +117,46 @@ For a Windows computer or Windows VPS acting as a client:
 
 Do not send private-key configuration files over an untrusted channel.
 
+### Compare OpenVPN performance from a Windows laptop
+
+The benchmark runs from the laptop while an OpenVPN profile is connected. It
+uses Ookla Speedtest CLI, runs three tests, and records the median download,
+upload, latency, and jitter for each VPS. Use the same Speedtest server ID for
+every VPS so the results are comparable.
+
+1. Download Ookla Speedtest CLI for Windows from
+   <https://www.speedtest.net/apps/cli>. Put `speedtest.exe` in this repository
+   folder or add it to `PATH`.
+2. Find a Speedtest server ID to use for all VPSs. Run the matching command:
+
+   ```powershell
+   # speedtest.exe is in this folder
+   .\speedtest.exe --servers
+   # or it is on PATH
+   speedtest.exe --servers
+   ```
+
+3. Connect the laptop to one OpenVPN profile, then run:
+
+   ```bat
+   vpn-benchmark.bat W-Kansas-1 SPEEDTEST_SERVER_ID
+   ```
+
+   Replace the server name and ID with your own. Repeat after connecting to
+   each VPS, using the same Speedtest server ID each time. Avoid other downloads
+   or speed tests during a run. To start a fresh comparison, delete
+   `%LOCALAPPDATA%\WireGuardSetup\vpn-benchmark-results.csv` first; rerunning a
+   server replaces that server's previous sample for the same test ID.
+
+The script asks for confirmation before accepting Ookla's CLI license/privacy
+flags and sending test traffic. Tests use bandwidth, and Ookla receives the
+connection's public egress IP. Results are saved locally in
+`%LOCALAPPDATA%\WireGuardSetup\vpn-benchmark-results.csv`; the scripts do not
+send the results to this repository. The reported balanced score equally
+weights normalized download, upload, latency, and jitter. It is relative to
+the VPSs tested with that Speedtest server ID, not an absolute quality rating.
+Check that each recorded egress IP belongs to the expected VPN before comparing.
+
 ## Optional encrypted transfer
 
 The client manager menu can create a password-protected GPG archive:
