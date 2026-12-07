@@ -56,9 +56,14 @@ function Get-Median {
 $newResults = @()
 for ($run = 1; $run -le $runCount; $run++) {
     Write-Host "Running test $run of $runCount for $ServerName (Speedtest server $SpeedtestServerId)..."
-    $output = & $speedtestPath --accept-license --accept-gdpr --format=json --progress=no "--server-id=$SpeedtestServerId"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Ookla Speedtest failed on run $run with exit code $LASTEXITCODE."
+    $output = & $speedtestPath --accept-license --accept-gdpr --format=json --progress=no "--server-id=$SpeedtestServerId" 2>&1
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        if ($output) {
+            Write-Host 'Speedtest diagnostic output:'
+            $output | ForEach-Object { Write-Host "  $_" }
+        }
+        throw "Ookla Speedtest failed on run $run with exit code $exitCode."
     }
 
     $result = ($output -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop
