@@ -35,8 +35,10 @@ $resultsPath = Join-Path $resultsDirectory 'vpn-benchmark-results.csv'
 
 Write-Host 'This will run three upload/download tests, use bandwidth, and send test traffic and your public egress IP to Ookla.'
 Write-Host 'Review Ookla terms and privacy information before continuing: https://www.speedtest.net/about/terms and https://www.speedtest.net/about/privacy'
-if ((Read-Host 'Type YES to continue') -cne 'YES') {
-    throw 'Benchmark cancelled.'
+$confirmation = (Read-Host 'Type Y or YES to continue').Trim()
+if ($confirmation -notmatch '^(?i:y|yes)$') {
+    Write-Host 'Benchmark cancelled.'
+    exit 1
 }
 
 function Get-Median {
