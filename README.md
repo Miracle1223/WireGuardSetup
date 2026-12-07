@@ -120,9 +120,10 @@ Do not send private-key configuration files over an untrusted channel.
 ### Compare OpenVPN performance from a Windows laptop
 
 The benchmark runs from the laptop while an OpenVPN profile is connected. It
-uses Ookla Speedtest CLI, runs three tests, and records the median download,
-upload, latency, and jitter for each VPS. Use the same Speedtest server ID for
-every VPS so the results are comparable.
+uses Ookla Speedtest CLI and runs one test per invocation. Results are saved
+after each successful test and the report shows median download, upload,
+latency, and jitter for each VPS. Use the same Speedtest server ID for every
+VPS so the results are comparable.
 
 1. Download Ookla Speedtest CLI for Windows from
    <https://www.speedtest.net/apps/cli>. Put `speedtest.exe` in this repository
@@ -142,11 +143,11 @@ every VPS so the results are comparable.
    vpn-benchmark.bat W-Kansas-1 SPEEDTEST_SERVER_ID
    ```
 
-   Replace the server name and ID with your own. Repeat after connecting to
+   Replace the server name and ID with your own. Run once after connecting to
    each VPS, using the same Speedtest server ID each time. Avoid other downloads
-   or speed tests during a run. To start a fresh comparison, delete
-   `%LOCALAPPDATA%\WireGuardSetup\vpn-benchmark-results.csv` first; rerunning a
-   server replaces that server's previous sample for the same test ID.
+   or speed tests during a run. For more reliable medians, test every VPS the
+   same number of times; each invocation adds one sample. To start a fresh
+   comparison, delete `%LOCALAPPDATA%\WireGuardSetup\vpn-benchmark-results.csv`.
 
 The script asks for confirmation before accepting Ookla's CLI license/privacy
 flags and sending test traffic. Tests use bandwidth, and Ookla receives the
