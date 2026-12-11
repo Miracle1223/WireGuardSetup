@@ -117,6 +117,28 @@ For a Windows computer or Windows VPS acting as a client:
 
 Do not send private-key configuration files over an untrusted channel.
 
+### Windows WireGuard forwarding troubleshooting
+
+If WireGuard connects but networking does not work on a Windows laptop, check
+whether IP forwarding is enabled on the laptop's local network adapter. Open
+PowerShell as Administrator and inspect the adapter (replace `Ethernet` with
+the connected adapter's alias, such as `Wi-Fi`, if needed):
+
+```powershell
+Get-NetIPInterface -InterfaceAlias "Ethernet" |
+  Select-Object InterfaceAlias, InterfaceIndex, AddressFamily, WeakHostSend, Forwarding
+```
+
+If `Forwarding` is `Enabled` for that adapter, disable forwarding and
+weak-host sending on it:
+
+```powershell
+Set-NetIPInterface -InterfaceAlias "Ethernet" -Forwarding Disabled -WeakHostSend Disabled
+```
+
+Only change the adapter connected to your local network. Reconnect WireGuard
+and check whether networking works.
+
 ## Optional encrypted transfer
 
 The client manager menu can create a password-protected GPG archive:
