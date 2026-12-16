@@ -20,8 +20,10 @@ The WireGuard installer now installs scoped firewall rules through
 - allows client internet egress through the configured public interface;
 - allows established and related return traffic;
 - blocks WireGuard client-to-client forwarding;
-- blocks WireGuard-to-OpenVPN and OpenVPN-to-WireGuard forwarding while
-  WireGuard is up;
+- blocks WireGuard-to-OpenVPN and OpenVPN-to-WireGuard forwarding from both
+  generated firewall policies;
+- explicitly rejects unsolicited forwarded traffic toward VPN clients after
+  established/related return traffic;
 - blocks access from VPN clients to private, link-local, loopback, carrier NAT,
   and metadata-style networks by default;
 - allows VPN clients to ping the VPN server;
@@ -29,8 +31,9 @@ The WireGuard installer now installs scoped firewall rules through
   allowed in `/etc/wireguard/wg-firewall.env`;
 - scopes NAT to the WireGuard VPN source subnet and public egress interface.
 
-OpenVPN defaults to client isolation in the bundled installer. Do not enable
-`--client-to-client` unless those clients are mutually trusted.
+OpenVPN client-to-client mode is unsupported in this hardened multi-customer
+profile. Use separate trusted infrastructure when clients are intended to reach
+each other.
 
 ## Ubuntu VPS Setup
 
@@ -60,6 +63,10 @@ The installer writes:
 
 New installs no longer duplicate the server private key in
 `/etc/wireguard/params`.
+
+IPv4-only WireGuard profiles route IPv4 only. They do not prevent a client
+device with native IPv6 from using its non-VPN IPv6 path; disable IPv6 on that
+client or use a tested dual-stack profile when IPv6 privacy is required.
 
 ## Client Manager
 

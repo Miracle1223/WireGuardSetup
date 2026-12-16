@@ -18,7 +18,7 @@
 #
 # Notes / limitations:
 #   - WireGuard client addresses are allocated from the configured IPv4 subnet.
-#   - WireGuard peers do not use PresharedKey.
+#   - WireGuard peers use unique PresharedKey values for newly generated profiles.
 #   - OpenVPN server/certificate operations use the bundled OpenVPN installer.
 #   - Missing protocol servers are installed only after confirmation.
 #   - This script does NOT configure multiple VPS at once. Run it on each VPS.
@@ -28,8 +28,6 @@ set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-INSTALLER_URL="https://raw.githubusercontent.com/Miracle1223/WireGuardSetup/e9f9caebfc8321f67b7f14e0a40d2e3643c716dd/wireguard-install.sh"
-INSTALLER_SHA256="${INSTALLER_SHA256:-}"
 
 # ======================== CONFIGURATION ========================
 # Edit per VPS. Alphanumeric + dash/underscore only. No spaces.
@@ -66,7 +64,7 @@ WG_IFACE="${WG_IFACE:-wg0}"
 WG_CONF="/etc/wireguard/${WG_IFACE}.conf"
 CONFIGS_DIR="/root/wg-client-manager/configs-${VPS_NAME}"
 OPENVPN_INSTALLER="${SCRIPT_DIR}/openvpn-install.sh"
-LOCK_FILE="/run/wg-client-manager-${WG_IFACE}.lock"
+LOCK_FILE="/run/wireguard-${WG_IFACE}.lock"
 
 # ---- Safety checks ----
 if [ "$(id -u)" -ne 0 ]; then
@@ -162,7 +160,7 @@ peer_exists_in_config() {
 }
 
 ensure_wireguard() {
-  local installer temp_dir
+  local installer
   if ! command -v wg >/dev/null 2>&1 || [ ! -f "$WG_CONF" ]; then
     echo "WireGuard is not installed or configured for ${WG_IFACE}."
     read -rp "Run this repository's WireGuard installer now? [y/N] " install_confirm
@@ -173,26 +171,13 @@ ensure_wireguard() {
 
     installer="${SCRIPT_DIR}/wireguard-install.sh"
     if [ ! -f "$installer" ]; then
-      if [ -z "$INSTALLER_SHA256" ]; then
-        echo "ERROR: WireGuard installer is missing locally and INSTALLER_SHA256 is not set." >&2
-        echo "Refusing to execute downloaded root installer without an expected SHA-256." >&2
-        return 1
-      fi
-      if ! command -v curl >/dev/null 2>&1; then
-        echo "ERROR: curl is required to download the WireGuard installer." >&2
-        return 1
-      fi
-      require_command sha256sum || return 1
-      temp_dir="$(mktemp -d)"
-      trap 'rm -rf -- "$temp_dir"' EXIT
-      installer="${temp_dir}/wireguard-install.sh"
-      echo "Downloading the pinned WireGuardSetup installer..."
-      curl --fail --location --proto '=https' --tlsv1.2 \
-        --output "$installer" "$INSTALLER_URL"
-      if ! printf '%s  %s\n' "$INSTALLER_SHA256" "$installer" | sha256sum -c - >/dev/null 2>&1; then
-        echo "ERROR: downloaded WireGuard installer checksum did not match INSTALLER_SHA256." >&2
-        return 1
-      fi
+      echo "ERROR: WireGuard installer is missing locally: ${installer}" >&2
+      echo "Install from a complete, reviewed repository checkout that includes wireguard-install.sh and wireguard-firewall.sh." >&2
+      return 1
+    fi
+    if [ ! -f "${SCRIPT_DIR}/wireguard-firewall.sh" ]; then
+      echo "ERROR: WireGuard firewall helper is missing locally: ${SCRIPT_DIR}/wireguard-firewall.sh" >&2
+      return 1
     fi
     chmod 700 "$installer"
     if ! bash "$installer"; then
@@ -478,7 +463,10 @@ while i < len(lines):
                 block_pub = value
                 break
         if block_pub == pubkey:
-            while out and out[-1].lstrip().startswith("#"):
+            while out and (
+                out[-1].startswith("# WG-CLIENT ")
+                or out[-1].startswith("### Client ")
+            ):
                 out.pop()
             removed = True
             i = j
@@ -505,7 +493,9 @@ finally:
         os.unlink(temp_path)
 PY
 
-  wg set "$WG_IFACE" peer "$pubkey" remove
+  if ! wg set "$WG_IFACE" peer "$pubkey" remove; then
+    wg syncconf "$WG_IFACE" <(wg-quick strip "$WG_IFACE") || true
+  fi
   wg syncconf "$WG_IFACE" <(wg-quick strip "$WG_IFACE")
   if peer_exists_live "$pubkey"; then
     echo "ERROR: peer still exists in live WireGuard interface after removal." >&2
@@ -614,6 +604,9 @@ add_client_config() {
     echo "PrivateKey = ${client_priv}"
     echo "Address = ${client_address}"
     echo "DNS = 1.1.1.1, 1.0.0.1"
+    if [ -z "$ipv6_prefix" ]; then
+      echo "# IPv4-only profile: disable native IPv6 on the client or use a dual-stack VPN profile to avoid IPv6 bypass while connected."
+    fi
     echo ""
     echo "[Peer]"
     echo "PublicKey = ${server_pubkey}"
@@ -635,6 +628,9 @@ add_client_config() {
   echo "  Client IP:   ${client_address}"
   echo "  Endpoint:    ${server_ip}:${listen_port}"
   echo "  Server key:  ${server_pubkey}"
+  if [ -z "$ipv6_prefix" ]; then
+    echo "  IPv6 note:   This profile routes IPv4 only; disable native IPv6 on the client if privacy requires it."
+  fi
 }
 
 add_openvpn_client_config() {
