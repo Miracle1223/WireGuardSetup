@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Scoped IPv4 WireGuard firewall cleanup to tagged helper-owned rules, preserved
+  ambiguous legacy rules/chains for administrator review, and stopped flushing
+  an active fail-closed guard chain during initialization.
 - Fixed the fail-closed guard cleanup regression by separating temporary guard
   chains from the permanent, uniquely owned incoming-forwarding denial.
 - Added post-install verification that the permanent IPv4/IPv6 incoming denial

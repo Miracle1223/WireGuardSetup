@@ -44,6 +44,23 @@ WireGuard kernel interfaces, OpenVPN services, iptables state, nftables,
 firewalld, or isolated client namespaces. The following tests must be run in
 staging VMs or network namespaces before production rollout:
 
+The Round 3 IPv4 cleanup/guard regression checks are also NOT RUN in this
+workspace. The available Windows environment has no installed WSL
+distribution, Linux container runtime, or iptables/network-namespace tools.
+Do not treat the Bash syntax check as validation of firewall behavior.
+
+- Verify client-to-client ICMP/TCP/UDP isolation with two Linux client
+  namespaces and the host `FORWARD` policy set to `ACCEPT`.
+- Verify unsolicited incoming forwarding remains denied with host `FORWARD`
+  policies set to both `ACCEPT` and `DROP`.
+- Verify the permanent incoming denial remains after temporary guard cleanup.
+- Place unrelated administrator rules in INPUT, FORWARD, and NAT; repeat
+  helper `up`/`down` and verify those exact rules survive.
+- Inject failure after guard activation and confirm guard rejects remain and
+  helper reports failure.
+- Verify client TCP/UDP internet egress and return traffic through the
+  configured public interface and NAT.
+
 - fresh WireGuard installation;
 - existing installation migration;
 - WireGuard client creation, replacement, and revocation;

@@ -43,6 +43,15 @@ sudo find /etc/wireguard -type f -name '*.conf' -exec chmod 600 {} \;
 sudo chmod 600 /etc/wireguard/params
 ```
 
+The helper now tags its IPv4 rules and refuses to replace an existing
+`WGF_<iface>` or `WGI_<iface>` chain if it contains untagged rules. It also
+does not automatically delete untagged direct rules or legacy
+`WG_INSTALL_*` chains: older versions did not mark rule ownership, so identical
+administrator rules cannot be distinguished safely. Before applying the
+updated helper, inspect and back up those legacy entries, then remove only
+rules you have confirmed were created by the old helper. The updated helper
+will fail closed rather than flush ambiguous chains.
+
 Edit `/etc/wireguard/wg0.conf` during the maintenance window and replace old
 broad `PostUp`/`PostDown` firewall lines with helper calls. Example:
 
@@ -75,10 +84,25 @@ sudo ip6tables -S FORWARD 2>/dev/null || true
 sudo wg show wg0 peers
 ```
 
-After a successful helper run, verify that no temporary guard chain remains:
+After a successful helper run, verify that the temporary guard has no active
+references. Its private reject chain may remain unused for reuse:
 
 ```bash
-sudo iptables -nL WGG4_wg0 2>/dev/null && exit 1 || true
+if sudo iptables -C INPUT -i wg0 -s 10.66.66.0/24 \
+  -m comment --comment WG_HELPER_WGG4_wg0 -j WGG4_wg0; then
+  echo "Temporary WireGuard INPUT guard is still active" >&2
+  exit 1
+fi
+if sudo iptables -C FORWARD -i wg0 -s 10.66.66.0/24 \
+  -m comment --comment WG_HELPER_WGG4_wg0 -j WGG4_wg0; then
+  echo "Temporary WireGuard egress guard is still active" >&2
+  exit 1
+fi
+if sudo iptables -C FORWARD -o wg0 -d 10.66.66.0/24 \
+  -m comment --comment WG_HELPER_WGG4_wg0 -j WGG4_wg0; then
+  echo "Temporary WireGuard ingress guard is still active" >&2
+  exit 1
+fi
 sudo iptables -C FORWARD -o wg0 -d 10.66.66.0/24 \
   -m comment --comment 'WG_PERMANENT_4_IN_WGF_wg0' -j REJECT
 ```
@@ -94,10 +118,11 @@ Expected WireGuard chain names are interface-specific, for example `WGF_wg0`,
 `WGI_wg0`, `WG6F_wg0`, and `WG6I_wg0`. Legacy `WG_INSTALL_*` chains should not
 remain referenced after a successful helper run.
 
-If helper replacement fails, temporary reject guards may remain in INPUT or
-FORWARD for the managed VPN CIDRs. Leave them in place until the ruleset is
-audited; they are intended to fail closed rather than expose customers through
-a permissive host policy.
+If helper replacement fails, tagged temporary reject guards may remain in
+INPUT or FORWARD for the managed VPN CIDRs. Leave them in place until the
+ruleset is audited; they are intended to fail closed rather than expose
+customers through a permissive host policy. The guard chain is never flushed
+while active; new reject policy is inserted ahead of existing entries.
 
 For OpenVPN upgrades, reinstall or regenerate firewall policy in staging first.
 This hardening profile does not support `client-to-client`; clients requiring
