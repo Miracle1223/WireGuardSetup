@@ -2,9 +2,10 @@
 # Upgrade an existing repository checkout while preserving legacy manager settings.
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REMOTE="${1:-origin}"
-REF="${2:-master}"
+ROOT_ARG="${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+REMOTE="${2:-origin}"
+REF="${3:-master}"
+ROOT="$(cd -- "$ROOT_ARG" && pwd)"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
