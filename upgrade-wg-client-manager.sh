@@ -42,9 +42,22 @@ chmod 700 "$tmpdir/migrate-wg-client-manager-config.py"
 legacy_manager="$ROOT/wg-client-manager.sh"
 local_config="$ROOT/wg-client-manager.local.conf"
 
+# Preserve the existing customer-profile directory when there is exactly one.
+# Ambiguous layouts are not guessed: stop and ask for an explicit migration.
+configs_dir_args=()
+shopt -s nullglob
+existing_config_dirs=(/root/wg-client-manager/configs-*/)
+shopt -u nullglob
+if [[ ${#existing_config_dirs[@]} -eq 1 ]]; then
+  configs_dir="${existing_config_dirs[0]%/}"
+  configs_dir_args=(--configs-dir "$configs_dir")
+elif [[ ${#existing_config_dirs[@]} -gt 1 ]]; then
+  fail "multiple configs-* directories found; refusing to guess which one belongs to this VPS"
+fi
+
 # Migrate BEFORE changing the old manager file.
 python3 "$tmpdir/migrate-wg-client-manager-config.py" \
-  --source "$legacy_manager" --output "$local_config" ||
+  --source "$legacy_manager" --output "$local_config" "${configs_dir_args[@]}" ||
   fail "legacy manager settings could not be migrated; checkout was not updated"
 
 # If the legacy manager was locally modified, its settings are now safely
