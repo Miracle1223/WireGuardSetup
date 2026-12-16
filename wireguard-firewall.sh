@@ -497,29 +497,20 @@ add_server_port_rules_ipv4() {
 
 ensure_permanent_incoming_deny_ipv4() {
         local wg_iface="$1" vpn_cidr="$2"
-        local marker rc
+        local marker rules count
 
         marker="WG_PERMANENT_4_IN_${CHAIN4_FORWARD}"
 
-        # Check for the exact owned rule anywhere in FORWARD.
-        # Its position may legitimately change when other rules are inserted.
-        if iptables -C FORWARD \
+        # Remove every copy of this exact owned rule.
+        # remove_rule_all also fails closed on inspection/deletion errors.
+        remove_rule_all iptables -D FORWARD \
                 -o "$wg_iface" \
                 -d "$vpn_cidr" \
                 -m comment --comment "$marker" \
-                -j REJECT >/dev/null 2>&1; then
-                return 0
-        else
-                rc=$?
-        fi
+                -j REJECT || return 1
 
-        # Only a missing rule (exit status 1) permits installation.
-        # Other errors must fail closed.
-        if [[ $rc -ne 1 ]]; then
-                log "could not inspect existing permanent IPv4 incoming denial (exit $rc)"
-                return 1
-        fi
-
+        # Install one canonical permanent denial at the top.
+        # up_ipv4 subsequently inserts the managed exceptions above it.
         if ! iptables -I FORWARD 1 \
                 -o "$wg_iface" \
                 -d "$vpn_cidr" \
@@ -529,13 +520,22 @@ ensure_permanent_incoming_deny_ipv4() {
                 return 1
         fi
 
-        # Verify the exact rule after installation.
-        if ! iptables -C FORWARD \
-                -o "$wg_iface" \
-                -d "$vpn_cidr" \
-                -m comment --comment "$marker" \
-                -j REJECT >/dev/null 2>&1; then
-                log "permanent IPv4 incoming forwarding denial could not be verified"
+        # Verify the rule and ensure there is exactly one owned copy.
+        if ! rules=$(iptables -S FORWARD 2>&1); then
+                log "could not inspect FORWARD after installing permanent IPv4 denial: $rules"
+                return 1
+        fi
+
+        count=$(printf '%s\n' "$rules" |
+                grep -Fc -- "$marker" || true)
+
+        if [[ $count -ne 1 ]] ||
+                ! iptables -C FORWARD \
+                        -o "$wg_iface" \
+                        -d "$vpn_cidr" \
+                        -m comment --comment "$marker" \
+                        -j REJECT >/dev/null 2>&1; then
+                log "permanent IPv4 incoming forwarding denial verification failed"
                 return 1
         fi
 
