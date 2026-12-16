@@ -163,6 +163,10 @@ remove_rule_all() {
 	done
 }
 
+owner_tag() {
+	echo "WG_HELPER_${1}"
+}
+
 remove_guard_jump_all() {
 	local cmd="$1" table_chain="$2" match1="$3" iface1="$4" match2="$5" value2="$6" guard_chain="$7"
 	local args=(-D "$table_chain")
@@ -187,6 +191,63 @@ ensure_chain() {
 	fi
 }
 
+rule_has_owner() {
+	local rule="$1" owner="$2"
+	[[ $rule == *"--comment $owner"* || $rule == *"--comment \"$owner\""* ]]
+}
+
+chain_has_only_owned_rules() {
+	local cmd="$1" chain="$2" owner="$3" rule
+	"$cmd" -S "$chain" >/dev/null 2>&1 || return 1
+	while IFS= read -r rule; do
+		[[ $rule == "-A $chain "* ]] || continue
+		rule_has_owner "$rule" "$owner" || {
+			log "refusing to replace unowned rule in $chain; review legacy chain contents first"
+			return 1
+		}
+	done < <("$cmd" -S "$chain")
+}
+
+remove_owned_chain_rules() {
+	local cmd="$1" chain="$2" owner="$3" rule
+	local -a fields
+	while IFS= read -r rule; do
+		[[ $rule == "-A $chain "* ]] || continue
+		rule_has_owner "$rule" "$owner" || continue
+		read -r -a fields <<<"$rule"
+		local index
+		for index in "${!fields[@]}"; do
+			fields[index]="${fields[index]#\"}"
+			fields[index]="${fields[index]%\"}"
+		done
+		"$cmd" -D "$chain" "${fields[@]:2}" || {
+			log "failed to remove owned rule from $chain"
+			return 1
+		}
+	done < <("$cmd" -S "$chain")
+}
+
+ensure_owned_chain_ipv4() {
+	local cmd="$1" chain="$2" owner
+	owner="$(owner_tag "$chain")"
+	if "$cmd" -nL "$chain" >/dev/null 2>&1; then
+		chain_has_only_owned_rules "$cmd" "$chain" "$owner" || return 1
+		remove_owned_chain_rules "$cmd" "$chain" "$owner"
+	else
+		"$cmd" -N "$chain"
+	fi
+}
+
+delete_owned_chain_ipv4() {
+	local cmd="$1" chain="$2" owner
+	owner="$(owner_tag "$chain")"
+	"$cmd" -nL "$chain" >/dev/null 2>&1 || return 0
+	remove_owned_chain_rules "$cmd" "$chain" "$owner" || return 1
+	if ! "$cmd" -X "$chain" 2>/dev/null; then
+		log "preserved non-empty or referenced chain $chain"
+	fi
+}
+
 delete_chain() {
 	local cmd="$1" chain="$2"
 	if "$cmd" -nL "$chain" >/dev/null 2>&1; then
@@ -195,24 +256,50 @@ delete_chain() {
 	fi
 }
 
+ensure_guard_chain() {
+	local cmd="$1" chain="$2" first_rule marker
+	marker="WG_GUARD_${chain}"
+	if "$cmd" -nL "$chain" >/dev/null 2>&1; then
+		first_rule="$("$cmd" -S "$chain" | sed -n '2p')"
+		if [[ $first_rule != "-A $chain -j REJECT" ]] &&
+			! { [[ $first_rule == *" -j REJECT" ]] && rule_has_owner "$first_rule" "$marker"; }; then
+			"$cmd" -I "$chain" 1 -m comment --comment "$marker" -j REJECT
+		fi
+	else
+		"$cmd" -N "$chain"
+		"$cmd" -A "$chain" -m comment --comment "$marker" -j REJECT
+	fi
+}
+
 add_fail_closed_guard_ipv4() {
-	local wg_iface="$1" vpn_cidr="$2"
-	ensure_chain iptables "$CHAIN4_GUARD"
-	iptables -A "$CHAIN4_GUARD" -j REJECT
-	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD"
-	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD"
-	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN4_GUARD"
+	local wg_iface="$1" vpn_cidr="$2" owner
+	owner="$(owner_tag "$CHAIN4_GUARD")"
+	ensure_guard_chain iptables "$CHAIN4_GUARD"
+	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
+	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
+	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
 }
 
 remove_fail_closed_guard_ipv4() {
-	local wg_iface="$1" vpn_cidr="$2"
-	remove_guard_jump_all iptables FORWARD "-o" "$wg_iface" "-d" "$vpn_cidr" "$CHAIN4_GUARD"
-	remove_guard_jump_all iptables FORWARD "-i" "$wg_iface" "-s" "$vpn_cidr" "$CHAIN4_GUARD"
-	remove_guard_jump_all iptables INPUT "-i" "$wg_iface" "-s" "$vpn_cidr" "$CHAIN4_GUARD"
-	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT
-	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j REJECT
-	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j REJECT
-	delete_chain iptables "$CHAIN4_GUARD"
+	local owner
+	owner="$(owner_tag "$CHAIN4_GUARD")"
+	remove_rule_all iptables -D FORWARD -o "$1" -d "$2" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
+	remove_rule_all iptables -D FORWARD -i "$1" -s "$2" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
+	remove_rule_all iptables -D INPUT -i "$1" -s "$2" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
+	delete_owned_guard_chain_ipv4
+}
+
+delete_owned_guard_chain_ipv4() {
+	local marker="WG_GUARD_${CHAIN4_GUARD}"
+	iptables -nL "$CHAIN4_GUARD" >/dev/null 2>&1 || return 0
+	iptables -C "$CHAIN4_GUARD" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1 || return 0
+	iptables -D "$CHAIN4_GUARD" -m comment --comment "$marker" -j REJECT || {
+		log "failed to remove owned temporary guard rule from $CHAIN4_GUARD"
+		return 1
+	}
+	if ! iptables -X "$CHAIN4_GUARD" 2>/dev/null; then
+		log "preserved non-empty or referenced guard chain $CHAIN4_GUARD"
+	fi
 }
 
 add_fail_closed_guard_ipv6() {
@@ -246,59 +333,67 @@ add_server_port_rules() {
 	done
 }
 
+add_server_port_rules_ipv4() {
+	local cmd="$1" chain="$2" proto="$3" ports="$4" owner="$5"
+	local port
+	for port in $(split_list "$ports"); do
+		valid_port "$port" || continue
+		"$cmd" -A "$chain" -p "$proto" --dport "$port" -m comment --comment "$owner" -j ACCEPT
+	done
+}
+
 up_ipv4() {
-	local wg_iface="$1" pub_iface="$2" listen_port="$3" vpn_cidr="$4"
-	ensure_chain iptables "$CHAIN4_FORWARD"
-	ensure_chain iptables "$CHAIN4_INPUT"
+	local wg_iface="$1" pub_iface="$2" listen_port="$3" vpn_cidr="$4" owner_forward owner_input
+	owner_forward="$(owner_tag "$CHAIN4_FORWARD")"
+	owner_input="$(owner_tag "$CHAIN4_INPUT")"
+	ensure_owned_chain_ipv4 iptables "$CHAIN4_FORWARD"
+	ensure_owned_chain_ipv4 iptables "$CHAIN4_INPUT"
 
-	iptables -A "$CHAIN4_INPUT" -p icmp --icmp-type echo-request -j ACCEPT
-	add_server_port_rules iptables "$CHAIN4_INPUT" tcp "$WG_ALLOWED_SERVER_TCP_PORTS"
-	add_server_port_rules iptables "$CHAIN4_INPUT" udp "$WG_ALLOWED_SERVER_UDP_PORTS"
-	iptables -A "$CHAIN4_INPUT" -j REJECT
+	iptables -A "$CHAIN4_INPUT" -p icmp --icmp-type echo-request -m comment --comment "$owner_input" -j ACCEPT
+	add_server_port_rules_ipv4 iptables "$CHAIN4_INPUT" tcp "$WG_ALLOWED_SERVER_TCP_PORTS" "$owner_input"
+	add_server_port_rules_ipv4 iptables "$CHAIN4_INPUT" udp "$WG_ALLOWED_SERVER_UDP_PORTS" "$owner_input"
+	iptables -A "$CHAIN4_INPUT" -m comment --comment "$owner_input" -j REJECT
 
-	iptables -A "$CHAIN4_FORWARD" -m conntrack --ctstate INVALID -j DROP
-	iptables -A "$CHAIN4_FORWARD" -o "$wg_iface" -j REJECT
+	iptables -A "$CHAIN4_FORWARD" -m conntrack --ctstate INVALID -m comment --comment "$owner_forward" -j DROP
+	iptables -A "$CHAIN4_FORWARD" -o "$wg_iface" -m comment --comment "$owner_forward" -j REJECT
 	if [[ $WG_BLOCK_OPENVPN_CROSS_TRAFFIC == "yes" ]]; then
-		iptables -A "$CHAIN4_FORWARD" -o tun+ -j REJECT
+		iptables -A "$CHAIN4_FORWARD" -o tun+ -m comment --comment "$owner_forward" -j REJECT
 	fi
 
 	local cidr
 	for cidr in $(split_list "$WG_ALLOWED_IPV4_DESTINATIONS"); do
-		valid_ipv4_cidr "$cidr" && iptables -A "$CHAIN4_FORWARD" -d "$cidr" -j ACCEPT
+		valid_ipv4_cidr "$cidr" && iptables -A "$CHAIN4_FORWARD" -d "$cidr" -m comment --comment "$owner_forward" -j ACCEPT
 	done
 	for cidr in "${PROTECTED_IPV4_NETWORKS[@]}"; do
-		iptables -A "$CHAIN4_FORWARD" -d "$cidr" -j REJECT
+		iptables -A "$CHAIN4_FORWARD" -d "$cidr" -m comment --comment "$owner_forward" -j REJECT
 	done
-	iptables -A "$CHAIN4_FORWARD" -o "$pub_iface" -j ACCEPT
-	iptables -A "$CHAIN4_FORWARD" -j REJECT
+	iptables -A "$CHAIN4_FORWARD" -o "$pub_iface" -m comment --comment "$owner_forward" -j ACCEPT
+	iptables -A "$CHAIN4_FORWARD" -m comment --comment "$owner_forward" -j REJECT
 
-	iptables -I INPUT 1 -i "$pub_iface" -p udp --dport "$listen_port" -j ACCEPT
-	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_INPUT"
+	iptables -I INPUT 1 -i "$pub_iface" -p udp --dport "$listen_port" -m comment --comment "$owner_input" -j ACCEPT
+	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_input" -j "$CHAIN4_INPUT"
 	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT
-	iptables -I FORWARD 1 -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_FORWARD"
+	iptables -I FORWARD 1 -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$owner_forward" -j ACCEPT
+	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_forward" -j "$CHAIN4_FORWARD"
 	if [[ $WG_BLOCK_OPENVPN_CROSS_TRAFFIC == "yes" ]]; then
-		iptables -I FORWARD 1 -i tun+ -o "$wg_iface" -d "$vpn_cidr" -j REJECT
+		iptables -I FORWARD 1 -i tun+ -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$owner_forward" -j REJECT
 	fi
-	iptables -t nat -I POSTROUTING 1 -s "$vpn_cidr" -o "$pub_iface" -j MASQUERADE
+	iptables -t nat -I POSTROUTING 1 -s "$vpn_cidr" -o "$pub_iface" -m comment --comment "$owner_forward" -j MASQUERADE
 }
 
 down_ipv4() {
-	local wg_iface="$1" pub_iface="$2" listen_port="$3" vpn_cidr="$4"
-	remove_rule_all iptables -t nat -D POSTROUTING -s "$vpn_cidr" -o "$pub_iface" -j MASQUERADE
-	remove_rule_all iptables -D FORWARD -i tun+ -o "$wg_iface" -d "$vpn_cidr" -j REJECT
-	remove_rule_all iptables -D FORWARD -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+	local wg_iface="$1" pub_iface="$2" listen_port="$3" vpn_cidr="$4" owner_forward owner_input
+	owner_forward="$(owner_tag "$CHAIN4_FORWARD")"
+	owner_input="$(owner_tag "$CHAIN4_INPUT")"
+	remove_rule_all iptables -t nat -D POSTROUTING -s "$vpn_cidr" -o "$pub_iface" -m comment --comment "$owner_forward" -j MASQUERADE
+	remove_rule_all iptables -D FORWARD -i tun+ -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$owner_forward" -j REJECT
+	remove_rule_all iptables -D FORWARD -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$owner_forward" -j ACCEPT
 	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT
-	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT
-	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_FORWARD"
-	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_INPUT"
-	remove_rule_all iptables -D INPUT -i "$pub_iface" -p udp --dport "$listen_port" -j ACCEPT
-	delete_chain iptables "$CHAIN4_FORWARD"
-	delete_chain iptables "$CHAIN4_INPUT"
-	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$LEGACY_CHAIN4_FORWARD"
-	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$LEGACY_CHAIN4_INPUT"
-	delete_chain iptables "$LEGACY_CHAIN4_FORWARD"
-	delete_chain iptables "$LEGACY_CHAIN4_INPUT"
+	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_forward" -j "$CHAIN4_FORWARD"
+	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_input" -j "$CHAIN4_INPUT"
+	remove_rule_all iptables -D INPUT -i "$pub_iface" -p udp --dport "$listen_port" -m comment --comment "$owner_input" -j ACCEPT
+	delete_owned_chain_ipv4 iptables "$CHAIN4_FORWARD"
+	delete_owned_chain_ipv4 iptables "$CHAIN4_INPUT"
 }
 
 up_ipv6() {
@@ -367,10 +462,12 @@ down_ipv6() {
 
 verify_guard_removed_ipv4() {
 	local wg_iface="$1" vpn_cidr="$2"
-	if iptables -nL "$CHAIN4_GUARD" >/dev/null 2>&1 ||
-		iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
+	if iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
 		iptables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
-		iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1; then
+		iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
+		iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j REJECT >/dev/null 2>&1 ||
+		iptables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -j REJECT >/dev/null 2>&1 ||
+		iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT >/dev/null 2>&1; then
 		return 1
 	fi
 	return 0
@@ -419,9 +516,9 @@ main() {
 	load_policy_file
 
 	if [[ $action == "up" ]]; then
+		trap 'log "firewall update failed; fail-closed VPN guard rules remain installed"; exit 1' ERR
 		add_fail_closed_guard_ipv4 "$wg_iface" "$ipv4_cidr"
 		[[ -z $ipv6_cidr ]] || add_fail_closed_guard_ipv6 "$wg_iface" "$ipv6_cidr"
-		trap 'log "firewall update failed; fail-closed VPN guard rules remain installed"; exit 1' ERR
 		down_ipv4 "$wg_iface" "$pub_iface" "$listen_port" "$ipv4_cidr"
 		[[ -z $ipv6_cidr ]] || down_ipv6 "$wg_iface" "$pub_iface" "$listen_port" "$ipv6_cidr"
 		up_ipv4 "$wg_iface" "$pub_iface" "$listen_port" "$ipv4_cidr"
