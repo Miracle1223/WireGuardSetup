@@ -74,12 +74,24 @@ fail() {
 }
 
 assert_guard_first() {
-	local chain="$1" marker first expected
-	marker="WG_GUARD_${chain}"
-	expected="-A $chain -m comment --comment $marker -j REJECT"
-	first="$(iptables -S "$chain" | awk -v chain="$chain" '$1 == "-A" && $2 == chain { print; exit }')"
-	[[ $first == "$expected" || $first == "-A $chain -m comment --comment \"$marker\" -j REJECT" ]] ||
-		fail "owned REJECT is not first in $chain (got: $first)"
+        local chain="$1" marker first expected quoted
+        marker="WG_GUARD_${chain}"
+        expected="-A $chain -m comment --comment $marker -j REJECT"
+        quoted="-A $chain -m comment --comment \"$marker\" -j REJECT"
+
+        first="$(iptables -S "$chain" |
+                awk -v chain="$chain" '$1 == "-A" && $2 == chain { print; exit }')"
+
+        case "$first" in
+                "$expected"|"$quoted"|\
+                "$expected --reject-with icmp-port-unreachable"|\
+                "$quoted --reject-with icmp-port-unreachable")
+                        return 0
+                        ;;
+                *)
+                        fail "owned REJECT is not first in $chain (got: $first)"
+                        ;;
+        esac
 }
 
 run_up() {
