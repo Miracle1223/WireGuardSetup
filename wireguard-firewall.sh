@@ -9,8 +9,10 @@ set -euo pipefail
 
 CHAIN4_FORWARD=""
 CHAIN4_INPUT=""
+CHAIN4_GUARD=""
 CHAIN6_FORWARD=""
 CHAIN6_INPUT=""
+CHAIN6_GUARD=""
 LEGACY_CHAIN4_FORWARD="WG_INSTALL_FORWARD"
 LEGACY_CHAIN4_INPUT="WG_INSTALL_INPUT"
 LEGACY_CHAIN6_FORWARD="WG_INSTALL6_FORWARD"
@@ -94,8 +96,10 @@ set_chain_names() {
 	local suffix="${1//[^A-Za-z0-9]/_}"
 	CHAIN4_FORWARD="WGF_${suffix}"
 	CHAIN4_INPUT="WGI_${suffix}"
+	CHAIN4_GUARD="WGG4_${suffix}"
 	CHAIN6_FORWARD="WG6F_${suffix}"
 	CHAIN6_INPUT="WG6I_${suffix}"
+	CHAIN6_GUARD="WGG6_${suffix}"
 	LOCK_FILE="/run/wireguard-${suffix}.lock"
 }
 
@@ -159,6 +163,21 @@ remove_rule_all() {
 	done
 }
 
+remove_guard_jump_all() {
+	local cmd="$1" table_chain="$2" match1="$3" iface1="$4" match2="$5" value2="$6" guard_chain="$7"
+	local args=(-D "$table_chain")
+	if [[ -n $match1 ]]; then
+		args+=("$match1" "$iface1" "$match2" "$value2")
+	fi
+	args+=(-j "$guard_chain")
+	while "$cmd" -C "${args[@]:1}" >/dev/null 2>&1; do
+		"$cmd" -D "${args[@]:1}" || {
+			log "failed to remove temporary guard jump for $guard_chain"
+			return 1
+		}
+	done
+}
+
 ensure_chain() {
 	local cmd="$1" chain="$2"
 	if "$cmd" -nL "$chain" >/dev/null 2>&1; then
@@ -178,32 +197,44 @@ delete_chain() {
 
 add_fail_closed_guard_ipv4() {
 	local wg_iface="$1" vpn_cidr="$2"
-	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j REJECT
-	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j REJECT
-	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j REJECT
+	ensure_chain iptables "$CHAIN4_GUARD"
+	iptables -A "$CHAIN4_GUARD" -j REJECT
+	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD"
+	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD"
+	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN4_GUARD"
 }
 
 remove_fail_closed_guard_ipv4() {
 	local wg_iface="$1" vpn_cidr="$2"
+	remove_guard_jump_all iptables FORWARD "-o" "$wg_iface" "-d" "$vpn_cidr" "$CHAIN4_GUARD"
+	remove_guard_jump_all iptables FORWARD "-i" "$wg_iface" "-s" "$vpn_cidr" "$CHAIN4_GUARD"
+	remove_guard_jump_all iptables INPUT "-i" "$wg_iface" "-s" "$vpn_cidr" "$CHAIN4_GUARD"
 	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT
 	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j REJECT
 	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j REJECT
+	delete_chain iptables "$CHAIN4_GUARD"
 }
 
 add_fail_closed_guard_ipv6() {
 	local wg_iface="$1" vpn_cidr="$2"
 	have_cmd ip6tables || return 0
-	ip6tables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j REJECT
-	ip6tables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j REJECT
-	ip6tables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j REJECT
+	ensure_chain ip6tables "$CHAIN6_GUARD"
+	ip6tables -A "$CHAIN6_GUARD" -j REJECT
+	ip6tables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_GUARD"
+	ip6tables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_GUARD"
+	ip6tables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN6_GUARD"
 }
 
 remove_fail_closed_guard_ipv6() {
 	local wg_iface="$1" vpn_cidr="$2"
 	have_cmd ip6tables || return 0
+	remove_guard_jump_all ip6tables FORWARD "-o" "$wg_iface" "-d" "$vpn_cidr" "$CHAIN6_GUARD"
+	remove_guard_jump_all ip6tables FORWARD "-i" "$wg_iface" "-s" "$vpn_cidr" "$CHAIN6_GUARD"
+	remove_guard_jump_all ip6tables INPUT "-i" "$wg_iface" "-s" "$vpn_cidr" "$CHAIN6_GUARD"
 	remove_rule_all ip6tables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT
 	remove_rule_all ip6tables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j REJECT
 	remove_rule_all ip6tables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j REJECT
+	delete_chain ip6tables "$CHAIN6_GUARD"
 }
 
 add_server_port_rules() {
@@ -243,7 +274,7 @@ up_ipv4() {
 
 	iptables -I INPUT 1 -i "$pub_iface" -p udp --dport "$listen_port" -j ACCEPT
 	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_INPUT"
-	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j REJECT
+	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT
 	iptables -I FORWARD 1 -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_FORWARD"
 	if [[ $WG_BLOCK_OPENVPN_CROSS_TRAFFIC == "yes" ]]; then
@@ -257,6 +288,7 @@ down_ipv4() {
 	remove_rule_all iptables -t nat -D POSTROUTING -s "$vpn_cidr" -o "$pub_iface" -j MASQUERADE
 	remove_rule_all iptables -D FORWARD -i tun+ -o "$wg_iface" -d "$vpn_cidr" -j REJECT
 	remove_rule_all iptables -D FORWARD -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT
 	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT
 	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_FORWARD"
 	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_INPUT"
@@ -301,7 +333,7 @@ up_ipv6() {
 
 	ip6tables -I INPUT 1 -i "$pub_iface" -p udp --dport "$listen_port" -j ACCEPT
 	ip6tables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_INPUT"
-	ip6tables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -j REJECT
+	ip6tables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_6_IN_${CHAIN6_FORWARD}" -j REJECT
 	ip6tables -I FORWARD 1 -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 	ip6tables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_FORWARD"
 	if [[ $WG_BLOCK_OPENVPN_CROSS_TRAFFIC == "yes" ]]; then
@@ -320,6 +352,7 @@ down_ipv6() {
 	remove_rule_all ip6tables -t nat -D POSTROUTING -s "$vpn_cidr" -o "$pub_iface" -j MASQUERADE
 	remove_rule_all ip6tables -D FORWARD -i tun+ -o "$wg_iface" -d "$vpn_cidr" -j REJECT
 	remove_rule_all ip6tables -D FORWARD -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+	remove_rule_all ip6tables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_6_IN_${CHAIN6_FORWARD}" -j REJECT
 	remove_rule_all ip6tables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT
 	remove_rule_all ip6tables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_FORWARD"
 	remove_rule_all ip6tables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_INPUT"
@@ -330,6 +363,40 @@ down_ipv6() {
 	remove_rule_all ip6tables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$LEGACY_CHAIN6_INPUT"
 	delete_chain ip6tables "$LEGACY_CHAIN6_FORWARD"
 	delete_chain ip6tables "$LEGACY_CHAIN6_INPUT"
+}
+
+verify_guard_removed_ipv4() {
+	local wg_iface="$1" vpn_cidr="$2"
+	if iptables -nL "$CHAIN4_GUARD" >/dev/null 2>&1 ||
+		iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
+		iptables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
+		iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1; then
+		return 1
+	fi
+	return 0
+}
+
+verify_permanent_ipv4() {
+	local wg_iface="$1" vpn_cidr="$2"
+	iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT >/dev/null 2>&1
+}
+
+verify_guard_removed_ipv6() {
+	local wg_iface="$1" vpn_cidr="$2"
+	have_cmd ip6tables || return 0
+	if ip6tables -nL "$CHAIN6_GUARD" >/dev/null 2>&1 ||
+		ip6tables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_GUARD" >/dev/null 2>&1 ||
+		ip6tables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN6_GUARD" >/dev/null 2>&1 ||
+		ip6tables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN6_GUARD" >/dev/null 2>&1; then
+		return 1
+	fi
+	return 0
+}
+
+verify_permanent_ipv6() {
+	local wg_iface="$1" vpn_cidr="$2"
+	have_cmd ip6tables || return 0
+	ip6tables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_6_IN_${CHAIN6_FORWARD}" -j REJECT >/dev/null 2>&1
 }
 
 main() {
@@ -359,9 +426,33 @@ main() {
 		[[ -z $ipv6_cidr ]] || down_ipv6 "$wg_iface" "$pub_iface" "$listen_port" "$ipv6_cidr"
 		up_ipv4 "$wg_iface" "$pub_iface" "$listen_port" "$ipv4_cidr"
 		[[ -z $ipv6_cidr ]] || up_ipv6 "$wg_iface" "$pub_iface" "$listen_port" "$ipv6_cidr"
+		verify_permanent_ipv4 "$wg_iface" "$ipv4_cidr" || {
+			log "IPv4 permanent incoming forwarding denial could not be verified"
+			exit 1
+		}
+		[[ -z $ipv6_cidr ]] || verify_permanent_ipv6 "$wg_iface" "$ipv6_cidr" || {
+			log "IPv6 permanent incoming forwarding denial could not be verified"
+			exit 1
+		}
 		trap - ERR
 		remove_fail_closed_guard_ipv4 "$wg_iface" "$ipv4_cidr"
 		[[ -z $ipv6_cidr ]] || remove_fail_closed_guard_ipv6 "$wg_iface" "$ipv6_cidr"
+		verify_guard_removed_ipv4 "$wg_iface" "$ipv4_cidr" || {
+			log "failed to verify IPv4 temporary guard cleanup"
+			exit 1
+		}
+		[[ -z $ipv6_cidr ]] || verify_guard_removed_ipv6 "$wg_iface" "$ipv6_cidr" || {
+			log "failed to verify IPv6 temporary guard cleanup"
+			exit 1
+		}
+		verify_permanent_ipv4 "$wg_iface" "$ipv4_cidr" || {
+			log "IPv4 permanent incoming forwarding denial disappeared during guard cleanup"
+			exit 1
+		}
+		[[ -z $ipv6_cidr ]] || verify_permanent_ipv6 "$wg_iface" "$ipv6_cidr" || {
+			log "IPv6 permanent incoming forwarding denial disappeared during guard cleanup"
+			exit 1
+		}
 	else
 		down_ipv4 "$wg_iface" "$pub_iface" "$listen_port" "$ipv4_cidr"
 		[[ -z $ipv6_cidr ]] || down_ipv6 "$wg_iface" "$pub_iface" "$listen_port" "$ipv6_cidr"

@@ -14,6 +14,11 @@ shellcheck --version
 
 All four Bash syntax checks completed successfully.
 
+The Round 3 source review reproduced the guard-cleanup defect: before the fix,
+both the temporary guard and permanent incoming denial used the exact
+`-o wg0 -d 10.66.66.0/24 -j REJECT` rule specification, so repeated
+`iptables -D ...` cleanup could delete both representations.
+
 `shellcheck --version` failed because ShellCheck is not installed in this
 workspace (`shellcheck` was not recognized as a command).
 

@@ -75,6 +75,17 @@ sudo ip6tables -S FORWARD 2>/dev/null || true
 sudo wg show wg0 peers
 ```
 
+After a successful helper run, verify that no temporary guard chain remains:
+
+```bash
+sudo iptables -nL WGG4_wg0 2>/dev/null && exit 1 || true
+sudo iptables -C FORWARD -o wg0 -d 10.66.66.0/24 \
+  -m comment --comment 'WG_PERMANENT_4_IN_WGF_wg0' -j REJECT
+```
+
+Repeat the `up` command to verify that it is idempotent and that guard cleanup
+does not remove the permanent incoming-forwarding denial.
+
 From isolated test clients, verify internet egress, DNS, server ping,
 WireGuard-to-WireGuard isolation, WireGuard-to-OpenVPN isolation, and blocked
 access to private/link-local/metadata addresses.
