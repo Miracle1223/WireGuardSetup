@@ -261,7 +261,7 @@ show_install_help() {
 			--subnet-ipv6 <prefix>   IPv6 VPN subnet (default: fd42:42:42:42::)
 			--route-internet      Route client internet traffic through VPN (default)
 			--no-route-internet   Keep client internet traffic outside VPN
-			--client-to-client    Allow VPN clients to access each other
+			--client-to-client    Unsupported for the multi-customer security profile
 			--no-client-to-client Isolate VPN clients from each other (default)
 			--local-network <CIDR>  Allow access to a server-side network (repeatable)
 			--port <num>          OpenVPN port (default: 1194)
@@ -1033,6 +1033,9 @@ validate_configuration() {
 	y | n) ;;
 	*) log_fatal "Invalid CLIENT_TO_CLIENT value: $CLIENT_TO_CLIENT. Must be 'y' or 'n'." ;;
 	esac
+	if [[ $CLIENT_TO_CLIENT == "y" ]]; then
+		log_fatal "CLIENT_TO_CLIENT=y is unsupported for this multi-customer hardening profile. Use separate trusted infrastructure for clients that may reach each other."
+	fi
 
 	normalize_local_networks
 	if has_local_network_family 4 && [[ $CLIENT_IPV4 != "y" ]]; then
@@ -2745,7 +2748,8 @@ function installQuestions() {
 	log_menu ""
 	log_prompt "What should VPN clients be allowed to access?"
 	prompt_yes_no "Route client internet traffic through the VPN?" "y" ROUTE_INTERNET
-	prompt_yes_no "Allow VPN clients to access each other?" "n" CLIENT_TO_CLIENT
+	CLIENT_TO_CLIENT="n"
+	log_info "OpenVPN client-to-client traffic is disabled for this multi-customer security profile."
 
 	local local_network_access
 	prompt_yes_no "Allow VPN clients to access the server's local network? (mainly for home servers)" "n" local_network_access
@@ -3760,14 +3764,19 @@ verb 3"
 		log_info "firewalld detected, using firewall-cmd..."
 		run_cmd_fatal "Adding OpenVPN port to firewalld zone $FIREWALLD_PORT_ZONE" firewall-cmd --permanent --zone="$FIREWALLD_PORT_ZONE" --add-port="$PORT/$PROTOCOL"
 		run_cmd_fatal "Creating OpenVPN firewalld zone" firewall-cmd --permanent --new-zone=openvpn-install
+		run_cmd_fatal "Setting OpenVPN firewalld zone target" firewall-cmd --permanent --zone=openvpn-install --set-target=DROP
 		run_cmd_fatal "Creating OpenVPN firewalld policy" firewall-cmd --permanent --new-policy=openvpn-egress
 		run_cmd_fatal "Setting OpenVPN policy ingress" firewall-cmd --permanent --policy=openvpn-egress --add-ingress-zone=openvpn-install
 		run_cmd_fatal "Setting OpenVPN policy egress" firewall-cmd --permanent --policy=openvpn-egress --add-egress-zone=ANY
 		run_cmd_fatal "Setting OpenVPN policy default" firewall-cmd --permanent --policy=openvpn-egress --set-target=DROP
+		run_cmd_fatal "Creating OpenVPN inbound firewalld policy" firewall-cmd --permanent --new-policy=openvpn-ingress
+		run_cmd_fatal "Setting OpenVPN inbound policy ingress" firewall-cmd --permanent --policy=openvpn-ingress --add-ingress-zone=ANY
+		run_cmd_fatal "Setting OpenVPN inbound policy egress" firewall-cmd --permanent --policy=openvpn-ingress --add-egress-zone=openvpn-install
+		run_cmd_fatal "Setting OpenVPN inbound policy default" firewall-cmd --permanent --policy=openvpn-ingress --set-target=DROP
 
 		if [[ -n $VPN_SUBNET_IPV4 ]]; then
 			run_cmd_fatal "Adding IPv4 VPN source to firewalld" firewall-cmd --permanent --zone=openvpn-install --add-source="$VPN_SUBNET_IPV4/24"
-			run_cmd_fatal "Allowing the IPv4 VPN gateway" firewall-cmd --permanent --zone=openvpn-install --add-rich-rule="rule priority=\"-400\" family=\"ipv4\" destination address=\"$VPN_GATEWAY_IPV4/32\" accept"
+			run_cmd_fatal "Allowing IPv4 VPN gateway ping" firewall-cmd --permanent --zone=openvpn-install --add-rich-rule="rule priority=\"-400\" family=\"ipv4\" destination address=\"$VPN_GATEWAY_IPV4/32\" protocol value=\"icmp\" accept"
 			if [[ $CLIENT_IPV4 == 'y' ]]; then
 				while IFS= read -r local_network; do
 					run_cmd_fatal "Allowing local IPv4 network $local_network" firewall-cmd --permanent --policy=openvpn-egress --add-rich-rule="rule priority=\"-300\" family=\"ipv4\" destination address=\"$local_network\" accept"
@@ -3785,7 +3794,7 @@ verb 3"
 
 		if [[ $CLIENT_IPV6 == 'y' ]]; then
 			run_cmd_fatal "Adding IPv6 VPN source to firewalld" firewall-cmd --permanent --zone=openvpn-install --add-source="${VPN_SUBNET_IPV6}/112"
-			run_cmd_fatal "Allowing the IPv6 VPN gateway" firewall-cmd --permanent --zone=openvpn-install --add-rich-rule="rule priority=\"-400\" family=\"ipv6\" destination address=\"$VPN_GATEWAY_IPV6/128\" accept"
+			run_cmd_fatal "Allowing IPv6 VPN gateway ping" firewall-cmd --permanent --zone=openvpn-install --add-rich-rule="rule priority=\"-400\" family=\"ipv6\" destination address=\"$VPN_GATEWAY_IPV6/128\" protocol value=\"ipv6-icmp\" accept"
 			while IFS= read -r local_network; do
 				run_cmd_fatal "Allowing local IPv6 network $local_network" firewall-cmd --permanent --policy=openvpn-egress --add-rich-rule="rule priority=\"-300\" family=\"ipv6\" destination address=\"$local_network\" accept"
 				run_cmd_fatal "Adding NAT for local IPv6 network $local_network" firewall-cmd --permanent --policy=openvpn-egress --add-rich-rule="rule family=\"ipv6\" destination address=\"$local_network\" masquerade"
@@ -3822,10 +3831,12 @@ verb 3"
 			echo "	chain input {"
 			echo "		type filter hook input priority 0; policy accept;"
 			if [[ -n $VPN_SUBNET_IPV4 ]]; then
-				echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 accept"
+				echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 ip daddr $VPN_GATEWAY_IPV4 icmp type echo-request accept"
+				echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 drop"
 			fi
 			if [[ $CLIENT_IPV6 == 'y' ]]; then
-				echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 accept"
+				echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 ip6 daddr $VPN_GATEWAY_IPV6 icmpv6 type echo-request accept"
+				echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 drop"
 			fi
 			echo "		iifname \"$NIC\" $PROTOCOL dport $PORT accept"
 			echo "	}"
@@ -3833,7 +3844,7 @@ verb 3"
 			echo "	chain forward {"
 			echo "		type filter hook forward priority -10; policy accept;"
 			if [[ -n $VPN_SUBNET_IPV4 ]]; then
-				echo "		oifname \"tun*\" ip daddr $VPN_SUBNET_IPV4/24 ct state established,related accept"
+				echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 oifname \"wg*\" drop"
 				if [[ $CLIENT_IPV4 == 'y' ]]; then
 					while IFS= read -r local_network; do
 						echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 ip daddr $local_network accept"
@@ -3841,32 +3852,40 @@ verb 3"
 				fi
 				if [[ $CLIENT_IPV4 == 'y' && $CLIENT_TO_CLIENT == 'y' ]]; then
 					echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 ip daddr $VPN_SUBNET_IPV4/24 accept"
+				else
+					echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 ip daddr $VPN_SUBNET_IPV4/24 drop"
 				fi
 				if [[ $CLIENT_IPV4 == 'y' && $ROUTE_INTERNET == 'y' ]]; then
 					for protected_network in "${PROTECTED_IPV4_NETWORKS[@]}"; do
 						echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 ip daddr $protected_network drop"
 					done
-					echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 accept"
+					echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 oifname \"$NIC\" accept"
 				else
 					echo "		iifname \"tun*\" ip saddr $VPN_SUBNET_IPV4/24 drop"
 				fi
+				echo "		oifname \"tun*\" ip daddr $VPN_SUBNET_IPV4/24 ct state established,related accept"
+				echo "		oifname \"tun*\" ip daddr $VPN_SUBNET_IPV4/24 drop"
 			fi
 			if [[ $CLIENT_IPV6 == 'y' ]]; then
-				echo "		oifname \"tun*\" ip6 daddr ${VPN_SUBNET_IPV6}/112 ct state established,related accept"
+				echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 oifname \"wg*\" drop"
 				while IFS= read -r local_network; do
 					echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 ip6 daddr $local_network accept"
 				done < <(local_networks_for_family 6)
 				if [[ $CLIENT_TO_CLIENT == 'y' ]]; then
 					echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 ip6 daddr ${VPN_SUBNET_IPV6}/112 accept"
+				else
+					echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 ip6 daddr ${VPN_SUBNET_IPV6}/112 drop"
 				fi
 				if [[ $ROUTE_INTERNET == 'y' ]]; then
 					for protected_network in "${PROTECTED_IPV6_NETWORKS[@]}"; do
 						echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 ip6 daddr $protected_network drop"
 					done
-					echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 accept"
+					echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 oifname \"$NIC\" accept"
 				else
 					echo "		iifname \"tun*\" ip6 saddr ${VPN_SUBNET_IPV6}/112 drop"
 				fi
+				echo "		oifname \"tun*\" ip6 daddr ${VPN_SUBNET_IPV6}/112 ct state established,related accept"
+				echo "		oifname \"tun*\" ip6 daddr ${VPN_SUBNET_IPV6}/112 drop"
 			fi
 			echo "	}"
 			echo "}"
@@ -3935,9 +3954,17 @@ ip6tables() { ip6tables-nft "$@"; }'
 			echo "  echo 'iptables chain OPENVPN_INSTALL_FORWARD already exists' >&2"
 			echo "  exit 1"
 			echo "fi"
+			echo "if iptables -nL OPENVPN_INSTALL_INPUT >/dev/null 2>&1; then"
+			echo "  echo 'iptables chain OPENVPN_INSTALL_INPUT already exists' >&2"
+			echo "  exit 1"
+			echo "fi"
 			if [[ $CLIENT_IPV6 == 'y' ]]; then
 				echo "if ip6tables -nL OPENVPN_INSTALL_FORWARD >/dev/null 2>&1; then"
 				echo "  echo 'ip6tables chain OPENVPN_INSTALL_FORWARD already exists' >&2"
+				echo "  exit 1"
+				echo "fi"
+				echo "if ip6tables -nL OPENVPN_INSTALL_INPUT >/dev/null 2>&1; then"
+				echo "  echo 'ip6tables chain OPENVPN_INSTALL_INPUT already exists' >&2"
 				echo "  exit 1"
 				echo "fi"
 			fi
@@ -3963,10 +3990,16 @@ ip6tables() { ip6tables-nft "$@"; }'
 
 		if [[ -n $VPN_SUBNET_IPV4 ]]; then
 			{
+				echo "iptables -N OPENVPN_INSTALL_INPUT"
+				echo "iptables -A OPENVPN_INSTALL_INPUT -d $VPN_GATEWAY_IPV4/32 -p icmp --icmp-type echo-request -j ACCEPT"
+				echo "iptables -A OPENVPN_INSTALL_INPUT -j REJECT"
 				echo "iptables -N OPENVPN_INSTALL_FORWARD"
-				echo "iptables -I INPUT 1 -i tun+ -s $VPN_SUBNET_IPV4/24 -j ACCEPT"
+				echo "iptables -I INPUT 1 -i tun+ -s $VPN_SUBNET_IPV4/24 -j OPENVPN_INSTALL_INPUT"
+				echo "iptables -I FORWARD 1 -o tun+ -d $VPN_SUBNET_IPV4/24 -j REJECT"
 				echo "iptables -I FORWARD 1 -o tun+ -d $VPN_SUBNET_IPV4/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
 				echo "iptables -I FORWARD 1 -i tun+ -s $VPN_SUBNET_IPV4/24 -j OPENVPN_INSTALL_FORWARD"
+				echo "iptables -I FORWARD 1 -i wg+ -o tun+ -d $VPN_SUBNET_IPV4/24 -j REJECT"
+				echo "iptables -A OPENVPN_INSTALL_FORWARD -o wg+ -j REJECT"
 				if [[ $CLIENT_IPV4 == 'y' ]]; then
 					while IFS= read -r local_network; do
 						echo "iptables -A OPENVPN_INSTALL_FORWARD -d $local_network -j ACCEPT"
@@ -3975,12 +4008,14 @@ ip6tables() { ip6tables-nft "$@"; }'
 				fi
 				if [[ $CLIENT_IPV4 == 'y' && $CLIENT_TO_CLIENT == 'y' ]]; then
 					echo "iptables -A OPENVPN_INSTALL_FORWARD -d $VPN_SUBNET_IPV4/24 -j ACCEPT"
+				else
+					echo "iptables -A OPENVPN_INSTALL_FORWARD -d $VPN_SUBNET_IPV4/24 -j REJECT"
 				fi
 				if [[ $CLIENT_IPV4 == 'y' && $ROUTE_INTERNET == 'y' ]]; then
 					for protected_network in "${PROTECTED_IPV4_NETWORKS[@]}"; do
 						echo "iptables -A OPENVPN_INSTALL_FORWARD -d $protected_network -j REJECT"
 					done
-					echo "iptables -A OPENVPN_INSTALL_FORWARD -j ACCEPT"
+					echo "iptables -A OPENVPN_INSTALL_FORWARD -o $NIC -j ACCEPT"
 					echo "iptables -t nat -I POSTROUTING 1 -s $VPN_SUBNET_IPV4/24 -o $NIC -j MASQUERADE"
 				else
 					echo "iptables -A OPENVPN_INSTALL_FORWARD -j REJECT"
@@ -3988,9 +4023,11 @@ ip6tables() { ip6tables-nft "$@"; }'
 			} >>/etc/iptables/add-openvpn-rules.sh
 
 			{
+				echo "remove_rule iptables -D FORWARD -i wg+ -o tun+ -d $VPN_SUBNET_IPV4/24 -j REJECT"
 				echo "remove_rule iptables -D FORWARD -i tun+ -s $VPN_SUBNET_IPV4/24 -j OPENVPN_INSTALL_FORWARD"
 				echo "remove_rule iptables -D FORWARD -o tun+ -d $VPN_SUBNET_IPV4/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
-				echo "remove_rule iptables -D INPUT -i tun+ -s $VPN_SUBNET_IPV4/24 -j ACCEPT"
+				echo "remove_rule iptables -D FORWARD -o tun+ -d $VPN_SUBNET_IPV4/24 -j REJECT"
+				echo "remove_rule iptables -D INPUT -i tun+ -s $VPN_SUBNET_IPV4/24 -j OPENVPN_INSTALL_INPUT"
 				if [[ $CLIENT_IPV4 == 'y' && $ROUTE_INTERNET == 'y' ]]; then
 					echo "remove_rule iptables -t nat -D POSTROUTING -s $VPN_SUBNET_IPV4/24 -o $NIC -j MASQUERADE"
 				fi
@@ -4001,27 +4038,37 @@ ip6tables() { ip6tables-nft "$@"; }'
 				fi
 				echo "remove_rule iptables -F OPENVPN_INSTALL_FORWARD"
 				echo "remove_rule iptables -X OPENVPN_INSTALL_FORWARD"
+				echo "remove_rule iptables -F OPENVPN_INSTALL_INPUT"
+				echo "remove_rule iptables -X OPENVPN_INSTALL_INPUT"
 			} >>/etc/iptables/rm-openvpn-rules.sh
 		fi
 
 		if [[ $CLIENT_IPV6 == 'y' ]]; then
 			{
+				echo "ip6tables -N OPENVPN_INSTALL_INPUT"
+				echo "ip6tables -A OPENVPN_INSTALL_INPUT -d $VPN_GATEWAY_IPV6/128 -p ipv6-icmp -m icmp6 --icmpv6-type echo-request -j ACCEPT"
+				echo "ip6tables -A OPENVPN_INSTALL_INPUT -j REJECT"
 				echo "ip6tables -N OPENVPN_INSTALL_FORWARD"
-				echo "ip6tables -I INPUT 1 -i tun+ -s ${VPN_SUBNET_IPV6}/112 -j ACCEPT"
+				echo "ip6tables -I INPUT 1 -i tun+ -s ${VPN_SUBNET_IPV6}/112 -j OPENVPN_INSTALL_INPUT"
+				echo "ip6tables -I FORWARD 1 -o tun+ -d ${VPN_SUBNET_IPV6}/112 -j REJECT"
 				echo "ip6tables -I FORWARD 1 -o tun+ -d ${VPN_SUBNET_IPV6}/112 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
 				echo "ip6tables -I FORWARD 1 -i tun+ -s ${VPN_SUBNET_IPV6}/112 -j OPENVPN_INSTALL_FORWARD"
+				echo "ip6tables -I FORWARD 1 -i wg+ -o tun+ -d ${VPN_SUBNET_IPV6}/112 -j REJECT"
+				echo "ip6tables -A OPENVPN_INSTALL_FORWARD -o wg+ -j REJECT"
 				while IFS= read -r local_network; do
 					echo "ip6tables -A OPENVPN_INSTALL_FORWARD -d $local_network -j ACCEPT"
 					echo "ip6tables -t nat -I POSTROUTING 1 -s ${VPN_SUBNET_IPV6}/112 -d $local_network -j MASQUERADE"
 				done < <(local_networks_for_family 6)
 				if [[ $CLIENT_TO_CLIENT == 'y' ]]; then
 					echo "ip6tables -A OPENVPN_INSTALL_FORWARD -d ${VPN_SUBNET_IPV6}/112 -j ACCEPT"
+				else
+					echo "ip6tables -A OPENVPN_INSTALL_FORWARD -d ${VPN_SUBNET_IPV6}/112 -j REJECT"
 				fi
 				if [[ $ROUTE_INTERNET == 'y' ]]; then
 					for protected_network in "${PROTECTED_IPV6_NETWORKS[@]}"; do
 						echo "ip6tables -A OPENVPN_INSTALL_FORWARD -d $protected_network -j REJECT"
 					done
-					echo "ip6tables -A OPENVPN_INSTALL_FORWARD -j ACCEPT"
+					echo "ip6tables -A OPENVPN_INSTALL_FORWARD -o $NIC -j ACCEPT"
 					echo "ip6tables -t nat -I POSTROUTING 1 -s ${VPN_SUBNET_IPV6}/112 -o $NIC -j MASQUERADE"
 				else
 					echo "ip6tables -A OPENVPN_INSTALL_FORWARD -j REJECT"
@@ -4029,9 +4076,11 @@ ip6tables() { ip6tables-nft "$@"; }'
 			} >>/etc/iptables/add-openvpn-rules.sh
 
 			{
+				echo "remove_rule ip6tables -D FORWARD -i wg+ -o tun+ -d ${VPN_SUBNET_IPV6}/112 -j REJECT"
 				echo "remove_rule ip6tables -D FORWARD -i tun+ -s ${VPN_SUBNET_IPV6}/112 -j OPENVPN_INSTALL_FORWARD"
 				echo "remove_rule ip6tables -D FORWARD -o tun+ -d ${VPN_SUBNET_IPV6}/112 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
-				echo "remove_rule ip6tables -D INPUT -i tun+ -s ${VPN_SUBNET_IPV6}/112 -j ACCEPT"
+				echo "remove_rule ip6tables -D FORWARD -o tun+ -d ${VPN_SUBNET_IPV6}/112 -j REJECT"
+				echo "remove_rule ip6tables -D INPUT -i tun+ -s ${VPN_SUBNET_IPV6}/112 -j OPENVPN_INSTALL_INPUT"
 				if [[ $ROUTE_INTERNET == 'y' ]]; then
 					echo "remove_rule ip6tables -t nat -D POSTROUTING -s ${VPN_SUBNET_IPV6}/112 -o $NIC -j MASQUERADE"
 				fi
@@ -4040,6 +4089,8 @@ ip6tables() { ip6tables-nft "$@"; }'
 				done < <(local_networks_for_family 6)
 				echo "remove_rule ip6tables -F OPENVPN_INSTALL_FORWARD"
 				echo "remove_rule ip6tables -X OPENVPN_INSTALL_FORWARD"
+				echo "remove_rule ip6tables -F OPENVPN_INSTALL_INPUT"
+				echo "remove_rule ip6tables -X OPENVPN_INSTALL_INPUT"
 			} >>/etc/iptables/rm-openvpn-rules.sh
 		fi
 
@@ -5234,6 +5285,7 @@ function removeOpenVPN() {
 			fi
 			run_cmd "Removing OpenVPN port from firewalld zone $FIREWALLD_PORT_ZONE" firewall-cmd --permanent --zone="$FIREWALLD_PORT_ZONE" --remove-port="$PORT/$PROTOCOL_BASE"
 			if [[ $has_policy_manifest == 'y' ]]; then
+				firewall-cmd --permanent --delete-policy=openvpn-ingress 2>/dev/null || true
 				firewall-cmd --permanent --delete-policy=openvpn-egress 2>/dev/null || true
 				firewall-cmd --permanent --delete-zone=openvpn-install 2>/dev/null || true
 			else

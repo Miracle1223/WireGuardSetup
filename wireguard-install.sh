@@ -24,6 +24,7 @@ IPV6_EXISTS="0"
 DOT_EXISTS="0"
 CLIENT_NUMBER="0"
 MENU_OPTION=""
+LOCK_FILE=""
 
 # Secure WireGuard server installer
 # https://github.com/Miracle1223/WireGuardSetup
@@ -67,6 +68,22 @@ function validInterfaceName() {
 
 function validPort() {
 	[[ ${1:-} =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+function acquireWireGuardLock() {
+	local suffix="${SERVER_WG_NIC//[^A-Za-z0-9]/_}"
+	LOCK_FILE="/run/wireguard-${suffix}.lock"
+	if command -v flock >/dev/null 2>&1; then
+		exec 201>"$LOCK_FILE"
+		flock -x 201
+		return 0
+	fi
+
+	local lock_dir="${LOCK_FILE}.d"
+	until mkdir "$lock_dir" 2>/dev/null; do
+		sleep 1
+	done
+	trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 }
 
 function validEndpointHost() {
@@ -512,6 +529,7 @@ function newClient() {
 	IPV4_EXISTS="0"
 	IPV6_EXISTS="0"
 	DOT_EXISTS="0"
+	acquireWireGuardLock
 
 	# If SERVER_PUB_IP is IPv6, add brackets if missing
 	if [[ ${SERVER_PUB_IP} =~ .*:.* ]]; then
@@ -555,7 +573,7 @@ function newClient() {
 	until [[ ${IPV4_EXISTS:-0} == '0' ]]; do
 		read -rp "Client WireGuard IPv4: ${BASE_IP}." -e -i "${DOT_IP}" DOT_IP
 		CLIENT_WG_IPV4="${BASE_IP}.${DOT_IP}"
-		if ! validIPv4 "$CLIENT_WG_IPV4"; then
+		if ! [[ ${DOT_IP:-} =~ ^[0-9]+$ ]] || [ "$DOT_IP" -lt 2 ] || [ "$DOT_IP" -gt 254 ] || ! validIPv4 "$CLIENT_WG_IPV4" || [[ $CLIENT_WG_IPV4 == "$SERVER_WG_IPV4" ]]; then
 			IPV4_EXISTS=1
 		else
 			IPV4_EXISTS=$(grep -c -F "$CLIENT_WG_IPV4/32" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
@@ -574,8 +592,12 @@ function newClient() {
 		IPV6_EXISTS=1
 		until [[ ${IPV6_EXISTS:-0} == '0' ]]; do
 			read -rp "Client WireGuard IPv6: ${BASE_IP}::" -e -i "${DOT_IP}" DOT_IP
-			CLIENT_WG_IPV6=$(clientIPv6ForSuffix "$SERVER_WG_IPV6" "$DOT_IP")
-			IPV6_EXISTS=$(grep -c -F "${CLIENT_WG_IPV6}/128" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
+			if ! [[ ${DOT_IP:-} =~ ^[0-9]+$ ]] || [ "$DOT_IP" -lt 2 ] || [ "$DOT_IP" -gt 65535 ]; then
+				IPV6_EXISTS=1
+			else
+				CLIENT_WG_IPV6=$(clientIPv6ForSuffix "$SERVER_WG_IPV6" "$DOT_IP")
+				IPV6_EXISTS=$(grep -c -F "${CLIENT_WG_IPV6}/128" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
+			fi
 
 			if [[ ${IPV6_EXISTS} != 0 ]]; then
 				echo ""
@@ -601,9 +623,11 @@ function newClient() {
 	if [[ ${IPV6_SUPPORT} == "yes" ]]; then
 		CLIENT_ADDRESS_LINE="${CLIENT_WG_IPV4}/32,${CLIENT_WG_IPV6}/128"
 		SERVER_ALLOWED_IPS="${CLIENT_WG_IPV4}/32,${CLIENT_WG_IPV6}/128"
+		CLIENT_IPV6_NOTE=""
 	else
 		CLIENT_ADDRESS_LINE="${CLIENT_WG_IPV4}/32"
 		SERVER_ALLOWED_IPS="${CLIENT_WG_IPV4}/32"
+		CLIENT_IPV6_NOTE=$'# IPv4-only profile: disable native IPv6 on the client or use a dual-stack VPN profile to avoid IPv6 bypass while connected.\n'
 	fi
 
 	# Create client file and add the server as a peer
@@ -611,6 +635,7 @@ function newClient() {
 PrivateKey = ${CLIENT_PRIV_KEY}
 Address = ${CLIENT_ADDRESS_LINE}
 DNS = ${CLIENT_DNS_1},${CLIENT_DNS_2}
+${CLIENT_IPV6_NOTE}
 
 # Uncomment the next line to set a custom MTU
 # This might impact performance, so use it only if you know what you are doing
@@ -641,6 +666,9 @@ AllowedIPs = ${SERVER_ALLOWED_IPS}" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
 	fi
 
 	echo -e "${GREEN}Your client config file is in ${CLIENT_CONFIG}${NC}"
+	if [[ ${IPV6_SUPPORT} != "yes" ]]; then
+		echo -e "${ORANGE}IPv4-only profile: disable native IPv6 on the client if privacy requires preventing IPv6 bypass while connected.${NC}"
+	fi
 }
 
 function listClients() {
@@ -655,6 +683,7 @@ function listClients() {
 }
 
 function revokeClient() {
+	acquireWireGuardLock
 	NUMBER_OF_CLIENTS=$(grep -c -E "^### Client" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
 	if [[ ${NUMBER_OF_CLIENTS} == '0' ]]; then
 		echo ""

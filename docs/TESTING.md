@@ -9,9 +9,13 @@ The following checks were performed in this workspace on 2026-12-16:
 & 'C:\Program Files\Git\bin\bash.exe' -n wg-client-manager.sh
 & 'C:\Program Files\Git\bin\bash.exe' -n wireguard-firewall.sh
 & 'C:\Program Files\Git\bin\bash.exe' -n openvpn-install.sh
+shellcheck --version
 ```
 
 All four Bash syntax checks completed successfully.
+
+`shellcheck --version` failed because ShellCheck is not installed in this
+workspace (`shellcheck` was not recognized as a command).
 
 Static inspection also verified that:
 
@@ -20,6 +24,13 @@ Static inspection also verified that:
 - `wg-client-manager.sh` no longer reads the client profile `[Peer] PublicKey`
   as the revocation key;
 - encrypted archive creation no longer writes a plaintext tar file.
+- `wg-client-manager.sh` no longer contains the obsolete remote installer
+  fallback URL;
+- `wireguard-firewall.sh` uses interface-specific active chain names and
+  leaves fail-closed guard rejects installed if an `up` replacement fails;
+- generated OpenVPN iptables policy no longer accepts all INPUT from `tun+`;
+- generated OpenVPN and WireGuard policies include terminal rejects for
+  unauthorized forwarded traffic toward VPN clients.
 
 ## Tests Not Performed Here
 

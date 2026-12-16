@@ -79,6 +79,20 @@ From isolated test clients, verify internet egress, DNS, server ping,
 WireGuard-to-WireGuard isolation, WireGuard-to-OpenVPN isolation, and blocked
 access to private/link-local/metadata addresses.
 
+Expected WireGuard chain names are interface-specific, for example `WGF_wg0`,
+`WGI_wg0`, `WG6F_wg0`, and `WG6I_wg0`. Legacy `WG_INSTALL_*` chains should not
+remain referenced after a successful helper run.
+
+If helper replacement fails, temporary reject guards may remain in INPUT or
+FORWARD for the managed VPN CIDRs. Leave them in place until the ruleset is
+audited; they are intended to fail closed rather than expose customers through
+a permissive host policy.
+
+For OpenVPN upgrades, reinstall or regenerate firewall policy in staging first.
+This hardening profile does not support `client-to-client`; clients requiring
+mutual reachability need separate trusted infrastructure or an administrator
+approved exception outside this profile.
+
 ## Rollback
 
 If connectivity fails:

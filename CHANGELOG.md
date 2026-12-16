@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Hardened WireGuard firewall rule ordering so managed egress restrictions and
+  peer/cross-VPN denies precede established return acceptance.
+- Added fail-closed WireGuard guard rules during firewall replacement and
+  interface-specific WireGuard chain names.
+- Added terminal WireGuard and OpenVPN forwarded-input denies for unauthorized
+  traffic toward VPN clients.
+- Restricted OpenVPN VPN-originated local server access to diagnostic ping and
+  disabled client-to-client mode for the multi-customer profile.
+- Removed the obsolete remote WireGuard installer fallback from the manager.
+- Added shared WireGuard writer lock paths across installer, manager, and
+  firewall helper operations.
+- Added IPv4-only profile warnings for native IPv6 bypass risk.
 - Added `wireguard-firewall.sh` with scoped INPUT, FORWARD, and NAT policy for
   WireGuard.
 - Added server-side WireGuard peer isolation and WireGuard/OpenVPN cross-VPN
