@@ -2,56 +2,52 @@
 
 The manager now reads VPS-specific settings from
 `wg-client-manager.local.conf` instead of requiring edits to the tracked
-`wg-client-manager.sh`. Existing servers can migrate automatically before
-updating the checkout.
+`wg-client-manager.sh`.
 
 ## Existing server upgrade
 
-**Run the migration before pulling or replacing the old manager script.** The
-old script contains the only copy of the inline `VPS_NAME` and `USERNAMES`
-values, so those values must be extracted first.
-
-From the existing repository checkout:
+Run the upgrade script from the existing repository checkout, before manually
+running `git pull` or replacing `wg-client-manager.sh`:
 
 ```bash
 cd /path/to/WireGuardSetup
-python3 migrate-wg-client-manager-config.py
+sudo ./upgrade-wg-client-manager.sh origin master
 ```
 
-The migrator reads the sibling `wg-client-manager.sh`, extracts only the
-static `VPS_NAME="..."` assignment and quoted `USERNAMES=(...)` entries,
-then creates `wg-client-manager.local.conf` with mode 600. It does not source
-or execute the legacy manager.
+The upgrade script fetches the requested revision without changing the
+working tree, obtains the migrator from that fetched revision, and extracts
+the legacy `VPS_NAME` and `USERNAMES` values **before** updating the manager.
+It then fast-forwards the checkout. The local config is ignored by Git and is
+not overwritten by later updates.
 
-After the migration succeeds, verify the local file:
+If you are upgrading to a specific reviewed commit instead of the default
+branch, pass that commit/ref as the second argument:
 
 ```bash
-sudo cat wg-client-manager.local.conf
-sudo chmod 600 wg-client-manager.local.conf
+sudo ./upgrade-wg-client-manager.sh origin <reviewed-commit-or-branch>
 ```
 
-Then update the repository and run the new manager:
+The script allows only the expected local edit to `wg-client-manager.sh`.
+It stops if other tracked or untracked changes are present, or if the checkout
+cannot fast-forward. If migration succeeds but the Git update fails, the
+generated local config is retained; fix the Git issue and rerun the upgrade.
+Rerunning will preserve the already-created local config rather than
+overwriting it.
 
-```bash
-git pull --ff-only
-sudo ./wg-client-manager.sh
-```
+## Migration behavior
 
-The local file is ignored by Git and is not replaced by repository updates.
+The migrator reads only the static `VPS_NAME="..."` assignment and quoted
+`USERNAMES=(...)` entries. It does not source or execute the legacy manager.
 
-## Safety behavior
-
-- If the local config already exists, migration skips it without modifying it.
-- Symlinked source or destination paths are rejected.
-- Missing, duplicate, malformed, or non-static settings are rejected.
-- Only letters, numbers, dash, and underscore are accepted in names.
+- Existing local config: skipped without modification.
+- Symlinked source or destination: rejected.
+- Missing, duplicate, malformed, or non-static settings: rejected.
+- Names must contain only letters, numbers, dash, or underscore.
 - Username order is preserved.
-- The old manager is never executed to read its settings.
-- The migrator creates the destination exclusively and sets permissions to 600.
+- New config is created exclusively with permissions 600.
 
-If migration reports an error, do not pull over or replace the old manager
-until the settings have been reviewed and copied into the local config
-manually.
+If migration reports an error, the Git checkout is not advanced. Review the
+legacy settings and resolve the issue before updating.
 
 ## New server
 
