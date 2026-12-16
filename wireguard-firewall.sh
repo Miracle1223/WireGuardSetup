@@ -158,8 +158,57 @@ remove_rule() {
 }
 
 remove_rule_all() {
-	while "$@" 2>/dev/null; do
-		:
+	local cmd="$1" check_rc delete_rc delete_index=-1 chain output
+	shift
+	local -a delete_args=("$@") check_args=("$@") list_args=()
+	local index
+
+	for index in "${!delete_args[@]}"; do
+		if [[ ${delete_args[index]} == "-D" ]]; then
+			delete_index="$index"
+			break
+		fi
+	done
+	if [[ $delete_index -lt 0 || $((delete_index + 1)) -ge ${#delete_args[@]} ]]; then
+		log "invalid firewall deletion command: $cmd $*"
+		return 1
+	fi
+
+	chain="${delete_args[delete_index + 1]}"
+	check_args[delete_index]="-C"
+	list_args=("${delete_args[@]:0:delete_index}" -S "$chain")
+
+	while true; do
+		if output=$(LC_ALL=C "$cmd" "${check_args[@]}" 2>&1); then
+			if "$cmd" "${delete_args[@]}" >/dev/null 2>&1; then
+				continue
+			else
+				delete_rc=$?
+			fi
+			if output=$(LC_ALL=C "$cmd" "${check_args[@]}" 2>&1); then
+				log "failed to remove firewall rule: $cmd $* (exit $delete_rc)"
+				return 1
+			else
+				check_rc=$?
+			fi
+			if [[ $check_rc -eq 1 && $output == *"Bad rule"* ]] &&
+				LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
+				return 0
+			fi
+			log "failed to remove firewall rule: $cmd $* (exit $delete_rc; recheck exit $check_rc: $output)"
+			return 1
+		else
+			check_rc=$?
+		fi
+
+		# iptables reports a missing rule as "Bad rule"; check the chain as
+		# well so a missing chain/table or an inspection error is not ignored.
+		if [[ $check_rc -eq 1 && $output == *"Bad rule"* ]] &&
+			LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
+			return 0
+		fi
+		log "could not inspect firewall rule or chain: $cmd $* (exit $check_rc: $output)"
+		return 1
 	done
 }
 
@@ -261,23 +310,71 @@ ensure_guard_chain() {
 	marker="WG_GUARD_${chain}"
 
 	if "$cmd" -nL "$chain" >/dev/null 2>&1; then
-		# Require the exact owned REJECT rule. A legacy untagged REJECT
-		# is not sufficient because cleanup/verification must identify
-		# the helper's guard rule unambiguously.
-		if "$cmd" -C "$chain" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1; then
+		if guard_rule_is_first "$cmd" "$chain" "$marker"; then
 			return 0
 		else
 			rc=$?
+		fi
+		if [[ $rc -ne 1 ]]; then
+			return 1
+		fi
+
+		# Check for the owned rule anywhere in the chain before reconstructing
+		# it at position 1. The readable chain above distinguishes a normal
+		# no-match result from an unavailable chain.
+		if "$cmd" -C "$chain" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1; then
+			:
+		else
+			rc=$?
 			if [[ $rc -ne 1 ]]; then
-				log "could not inspect fail-closed guard chain $chain (exit $rc)"
+				log "could not inspect fail-closed guard rule in $chain (exit $rc)"
 				return 1
 			fi
-			"$cmd" -I "$chain" 1 -m comment --comment "$marker" -j REJECT
 		fi
 	else
 		"$cmd" -N "$chain"
-		"$cmd" -A "$chain" -m comment --comment "$marker" -j REJECT
 	fi
+
+	# Inserting at position 1 is atomic from packet traversal's perspective.
+	# Leave any existing copy in place; removing the first copy could expose
+	# the chain if a later cleanup or verification step fails.
+	if ! "$cmd" -I "$chain" 1 -m comment --comment "$marker" -j REJECT; then
+		log "failed to place fail-closed REJECT first in $chain"
+		return 1
+	fi
+	verify_guard_rule_first "$cmd" "$chain" "$marker"
+}
+
+guard_rule_is_first() {
+	local cmd="$1" chain="$2" marker="$3" rules line first_rule=""
+	local expected="-A $chain -m comment --comment $marker -j REJECT"
+
+	if ! rules=$("$cmd" -S "$chain" 2>/dev/null); then
+		log "could not inspect fail-closed guard chain $chain"
+		return 2
+	fi
+
+	while IFS= read -r line; do
+		if [[ $line == "-A $chain "* ]]; then
+			first_rule="$line"
+			break
+		fi
+	done <<<"$rules"
+
+	[[ $first_rule == "$expected" || $first_rule == "-A $chain -m comment --comment \"$marker\" -j REJECT" ]]
+}
+
+verify_guard_rule_first() {
+	local cmd="$1" chain="$2" marker="$3" rc
+	if guard_rule_is_first "$cmd" "$chain" "$marker"; then
+		return 0
+	else
+		rc=$?
+	fi
+	if [[ $rc -eq 1 ]]; then
+		log "fail-closed REJECT is not the first rule in $chain"
+	fi
+	return 1
 }
 
 add_fail_closed_guard_ipv4() {
@@ -292,27 +389,7 @@ add_fail_closed_guard_ipv4() {
 remove_owned_rule_all_ipv4() {
 	local cmd="$1"
 	shift
-	local rc
-
-	# Arguments are the rule specification after the command, e.g.:
-	# INPUT -i wg0 ... -j WGG4_wg0
-	while true; do
-		if "$cmd" -C "$@" >/dev/null 2>&1; then
-			if ! "$cmd" -D "$@"; then
-				log "failed to remove owned IPv4 firewall rule: $cmd -D $*"
-				return 1
-			fi
-		else
-			rc=$?
-			# iptables -C returns 1 when a rule is absent. Other
-			# statuses indicate an inspection error and must fail closed.
-			if [[ $rc -ne 1 ]]; then
-				log "could not inspect IPv4 firewall rule: $cmd -C $* (exit $rc)"
-				return 1
-			fi
-			break
-		fi
-	done
+	remove_rule_all "$cmd" -D "$@"
 }
 
 remove_fail_closed_guard_ipv4() {
@@ -334,20 +411,13 @@ remove_fail_closed_guard_ipv4() {
 
 verify_guard_chain_ipv4() {
 	local marker="WG_GUARD_${CHAIN4_GUARD}"
-	local rc
 
 	if ! iptables -nL "$CHAIN4_GUARD" >/dev/null 2>&1; then
 		log "IPv4 fail-closed guard chain $CHAIN4_GUARD is missing or unreadable"
 		return 1
 	fi
 
-	if iptables -C "$CHAIN4_GUARD" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1; then
-		return 0
-	else
-		rc=$?
-		log "IPv4 fail-closed guard rule is missing or cannot be verified in $CHAIN4_GUARD (exit $rc)"
-		return 1
-	fi
+	verify_guard_rule_first iptables "$CHAIN4_GUARD" "$marker"
 }
 
 add_fail_closed_guard_ipv6() {
@@ -390,6 +460,47 @@ add_server_port_rules_ipv4() {
 	done
 }
 
+ensure_permanent_incoming_deny_ipv4() {
+	local wg_iface="$1" vpn_cidr="$2" marker rules line first_rule=""
+	marker="WG_PERMANENT_4_IN_${CHAIN4_FORWARD}"
+
+	if ! rules=$(iptables -S FORWARD 2>/dev/null); then
+		log "could not inspect IPv4 FORWARD rules for permanent incoming denial"
+		return 1
+	fi
+	while IFS= read -r line; do
+		if [[ $line == "-A FORWARD "* ]]; then
+			first_rule="$line"
+			break
+		fi
+	done <<<"$rules"
+	if [[ $first_rule == "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment $marker -j REJECT" ||
+		$first_rule == "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment \"$marker\" -j REJECT" ]]; then
+		return 0
+	fi
+
+	if ! iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$marker" -j REJECT; then
+		log "failed to install permanent IPv4 incoming forwarding denial"
+		return 1
+	fi
+	if ! rules=$(iptables -S FORWARD 2>/dev/null); then
+		log "could not verify permanent IPv4 incoming forwarding denial"
+		return 1
+	fi
+	first_rule=""
+	while IFS= read -r line; do
+		if [[ $line == "-A FORWARD "* ]]; then
+			first_rule="$line"
+			break
+		fi
+	done <<<"$rules"
+	if [[ $first_rule != "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment $marker -j REJECT" &&
+		$first_rule != "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment \"$marker\" -j REJECT" ]]; then
+		log "permanent IPv4 incoming forwarding denial is not the first FORWARD rule"
+		return 1
+	fi
+}
+
 up_ipv4() {
 	local wg_iface="$1" pub_iface="$2" listen_port="$3" vpn_cidr="$4" owner_forward owner_input
 	owner_forward="$(owner_tag "$CHAIN4_FORWARD")"
@@ -420,7 +531,7 @@ up_ipv4() {
 
 	iptables -I INPUT 1 -i "$pub_iface" -p udp --dport "$listen_port" -m comment --comment "$owner_input" -j ACCEPT
 	iptables -I INPUT 1 -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_input" -j "$CHAIN4_INPUT"
-	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT
+	ensure_permanent_incoming_deny_ipv4 "$wg_iface" "$vpn_cidr"
 	iptables -I FORWARD 1 -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$owner_forward" -j ACCEPT
 	iptables -I FORWARD 1 -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_forward" -j "$CHAIN4_FORWARD"
 	if [[ $WG_BLOCK_OPENVPN_CROSS_TRAFFIC == "yes" ]]; then
@@ -436,7 +547,6 @@ down_ipv4() {
 	remove_rule_all iptables -t nat -D POSTROUTING -s "$vpn_cidr" -o "$pub_iface" -m comment --comment "$owner_forward" -j MASQUERADE
 	remove_rule_all iptables -D FORWARD -i tun+ -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$owner_forward" -j REJECT
 	remove_rule_all iptables -D FORWARD -i "$pub_iface" -o "$wg_iface" -d "$vpn_cidr" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$owner_forward" -j ACCEPT
-	remove_rule_all iptables -D FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "WG_PERMANENT_4_IN_${CHAIN4_FORWARD}" -j REJECT
 	remove_rule_all iptables -D FORWARD -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_forward" -j "$CHAIN4_FORWARD"
 	remove_rule_all iptables -D INPUT -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner_input" -j "$CHAIN4_INPUT"
 	remove_rule_all iptables -D INPUT -i "$pub_iface" -p udp --dport "$listen_port" -m comment --comment "$owner_input" -j ACCEPT

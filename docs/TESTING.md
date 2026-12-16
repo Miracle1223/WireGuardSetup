@@ -57,10 +57,18 @@ WireGuard kernel interfaces, OpenVPN services, iptables state, nftables,
 firewalld, or isolated client namespaces. The following tests must be run in
 staging VMs or network namespaces before production rollout:
 
-The Round 3 IPv4 cleanup/guard regression checks are also NOT RUN in this
-workspace. The available Windows environment has no installed WSL
-distribution, Linux container runtime, or iptables/network-namespace tools.
-Do not treat the Bash syntax check as validation of firewall behavior.
+The IPv4 guard and cleanup regression runner is
+`bash tests/test-wireguard-firewall.sh`. It creates a separate network
+namespace and uses real iptables rules there, with an iptables wrapper for
+failure injection. It requires root plus permission to create network
+namespaces. The current workspace could not execute it because network
+namespace creation is denied and the current user lacks firewall
+administration privileges. Do not treat syntax checks or rule-level assertions
+as packet-level integration validation.
+
+The client-to-client test in the runner verifies that initialization installs
+the IPv4 forwarding-chain REJECT rule. Packet-level client isolation still
+requires the two-client staging test below.
 
 - Verify client-to-client ICMP/TCP/UDP isolation with two Linux client
   namespaces and the host `FORWARD` policy set to `ACCEPT`.
