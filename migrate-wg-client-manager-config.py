@@ -74,6 +74,10 @@ def main():
         "--output", default=str(Path(__file__).resolve().with_name("wg-client-manager.local.conf")),
         help="destination local config (default: sibling wg-client-manager.local.conf)",
     )
+    parser.add_argument(
+        "--configs-dir", default=None,
+        help="preserve an existing /root/wg-client-manager/configs-* directory",
+    )
     args = parser.parse_args()
     source = Path(args.source)
     output = Path(args.output)
@@ -89,10 +93,20 @@ def main():
         fail(f"legacy manager not found: {source}")
 
     vps_name, usernames = extract_settings(source)
+    configs_dir = args.configs_dir
+    if configs_dir is not None:
+        prefix = "/root/wg-client-manager/configs-"
+        suffix = configs_dir[len(prefix):] if configs_dir.startswith(prefix) else ""
+        if not suffix or "/" in suffix or not NAME_RE.fullmatch(suffix):
+            fail("CONFIGS_DIR must be a direct configs-* directory under /root/wg-client-manager")
+        if not Path(configs_dir).is_dir() or Path(configs_dir).is_symlink():
+            fail(f"existing CONFIGS_DIR does not exist as a real directory: {configs_dir}")
+
     content = (
         "# Migrated from the legacy wg-client-manager.sh; review before use.\n"
         f"VPS_NAME={vps_name}\n"
         f"USERNAMES={','.join(usernames)}\n"
+        + (f"CONFIGS_DIR={configs_dir}\n" if configs_dir else "")
     )
 
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
