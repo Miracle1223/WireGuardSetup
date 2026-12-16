@@ -70,10 +70,17 @@ client or use a tested dual-stack profile when IPv6 privacy is required.
 
 ## Client Manager
 
-Edit `wg-client-manager.sh` and set:
+Set per-server manager values in an ignored local config file instead of
+editing `wg-client-manager.sh`:
 
-- `VPS_NAME`
-- `USERNAMES`
+```bash
+cp wg-client-manager.conf.example wg-client-manager.local.conf
+```
+
+Edit `VPS_NAME` for this VPS and, optionally, set `USERNAMES` to a
+comma-separated preset list. `wg-client-manager.local.conf` is ignored by Git,
+so `git pull` updates the scripts without overwriting your VPS-specific values.
+Alternatively, set `WG_CLIENT_MANAGER_CONFIG` to a separate config path.
 
 Then run:
 
@@ -86,6 +93,11 @@ WireGuard profiles are stored in:
 ```text
 /root/wg-client-manager/configs-<VPS_NAME>/
 ```
+
+When adding a WireGuard profile, choose either a preset username or enter a
+new client name. Manually entered names must be 1-32 characters containing
+only letters, numbers, dashes, or underscores. OpenVPN add/revoke continues to
+use the configured preset list.
 
 The manager now derives the client public key from the profile private key for
 revocation, removes peers from live and persistent state, and verifies removal

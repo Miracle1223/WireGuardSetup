@@ -37,6 +37,19 @@ Static inspection also verified that:
 - generated OpenVPN and WireGuard policies include terminal rejects for
   unauthorized forwarded traffic toward VPN clients.
 
+## Manager Local Configuration Checks
+
+For the local manager configuration change:
+
+- `bash -n wg-client-manager.sh` passed.
+- The example config parsed successfully in Git Bash and execution reached the
+  expected root-only precondition. This did not exercise client creation.
+- `git check-ignore -v wg-client-manager.local.conf` confirmed the per-VPS file
+  is ignored.
+
+Creating a WireGuard profile with an interactive custom name still requires
+verification on a Linux host with a running WireGuard interface.
+
 ## Tests Not Performed Here
 
 This workspace is not a Linux VPS and does not provide root networking,

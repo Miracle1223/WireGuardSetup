@@ -1,0 +1,5 @@
+# Copy this file to wg-client-manager.local.conf on each VPS.
+VPS_NAME=replace-with-this-server-name
+
+# Optional preset list for WireGuard and OpenVPN menus (comma-separated).
+USERNAMES=alice-laptop,bob-phone

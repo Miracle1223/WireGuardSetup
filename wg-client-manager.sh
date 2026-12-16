@@ -4,15 +4,12 @@
 # WireGuard and OpenVPN client config manager for a multi-VPS family setup.
 #
 # Usage:
-#   1. Run this manager on each VPS. It asks before installing a missing protocol.
-#      Keep this script beside both installers, or clone this repository.
-#   2. Copy THIS script to each VPS.
-#   3. Edit VPS_NAME below to match this VPS (e.g. "vps1-nyc"). Different per VPS.
-#   4. Edit USERNAMES below ONCE with your full family/device list. Same on every VPS.
-#   5. Run:  sudo ./wg-client-manager.sh
-#   6. Choose the protocol, then pick a username to generate its client profile.
-#   7. Repeat for every device and protocol that should use THIS VPS.
-#   8. Run the same script on each of your other VPS (just change VPS_NAME).
+#   1. Clone this repository on each VPS.
+#   2. Copy wg-client-manager.conf.example to wg-client-manager.local.conf and
+#      set this VPS's name. This local file is ignored by Git.
+#   3. Run: sudo ./wg-client-manager.sh
+#   4. Choose the protocol and create profiles from the preset list or, for
+#      WireGuard, enter a client name.
 #
 # Output: profiles land in /root/wg-client-manager/configs-<vps_name>/
 #
@@ -30,11 +27,12 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # ======================== CONFIGURATION ========================
-# Edit per VPS. Alphanumeric + dash/underscore only. No spaces.
-VPS_NAME="W-Kansas-1"
+# Values that differ per VPS live in wg-client-manager.local.conf.
+VPS_NAME=""
+SELECTED_CLIENT_NAME=""
 
-# Edit ONCE with your full family/device list. Same list on every VPS.
-# Naming convention: <person>-<device>, e.g. dad-laptop, mom-phone.
+# Default preset list; override it in the local config as a comma-separated
+# list. New WireGuard clients can also be named interactively.
 USERNAMES=(
   "AAA"
   "Akira"
@@ -59,6 +57,53 @@ USERNAMES=(
 )
 # ===============================================================
 
+MANAGER_CONFIG="${WG_CLIENT_MANAGER_CONFIG:-${SCRIPT_DIR}/wg-client-manager.local.conf}"
+if [ -L "$MANAGER_CONFIG" ]; then
+  echo "ERROR: refusing to read symlinked manager config: ${MANAGER_CONFIG}" >&2
+  exit 1
+fi
+
+if [ -f "$MANAGER_CONFIG" ]; then
+  declare -A CONFIG_KEYS=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*$ || "$line" =~ ^[[:space:]]*# ]] && continue
+    if [[ "$line" != *=* ]]; then
+      echo "ERROR: invalid line in ${MANAGER_CONFIG}; expected KEY=VALUE." >&2
+      exit 1
+    fi
+    key="${line%%=*}"
+    value="${line#*=}"
+    if [[ -n "${CONFIG_KEYS[$key]+x}" ]]; then
+      echo "ERROR: duplicate ${key} setting in ${MANAGER_CONFIG}." >&2
+      exit 1
+    fi
+    CONFIG_KEYS["$key"]=1
+    case "$key" in
+      VPS_NAME)
+        VPS_NAME="$value"
+        ;;
+      USERNAMES)
+        if [[ ! "$value" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+          echo "ERROR: USERNAMES in ${MANAGER_CONFIG} must be comma-separated names using letters, numbers, dash, or underscore." >&2
+          exit 1
+        fi
+        IFS=',' read -r -a USERNAMES <<< "$value"
+        ;;
+      *)
+        echo "ERROR: unsupported setting '${key}' in ${MANAGER_CONFIG}." >&2
+        exit 1
+        ;;
+    esac
+  done < "$MANAGER_CONFIG"
+fi
+
+if [ -z "$VPS_NAME" ]; then
+  echo "ERROR: set VPS_NAME in ${MANAGER_CONFIG}." >&2
+  echo "Copy ${SCRIPT_DIR}/wg-client-manager.conf.example to that path and edit it." >&2
+  exit 1
+fi
+
 # ---- Derived / overridable ----
 WG_IFACE="${WG_IFACE:-wg0}"
 WG_CONF="/etc/wireguard/${WG_IFACE}.conf"
@@ -78,7 +123,7 @@ if ! [[ "$VPS_NAME" =~ ^[A-Za-z0-9_-]+$ ]]; then
 fi
 
 if [ ${#USERNAMES[@]} -eq 0 ]; then
-  echo "ERROR: USERNAMES list is empty. Edit the script and add your family list." >&2
+  echo "ERROR: USERNAMES list is empty. Add at least one preset to ${MANAGER_CONFIG}." >&2
   exit 1
 fi
 
@@ -507,29 +552,78 @@ PY
   fi
 }
 
+select_wireguard_client_name() {
+  local mode username
+  while true; do
+    echo
+    echo "How would you like to name this WireGuard client?"
+    echo "  1) Choose a preset username"
+    echo "  2) Enter a client name"
+    echo "  0) Cancel"
+    if ! read -rp "Choice: " mode; then
+      return 1
+    fi
+    case "$mode" in
+      1)
+        echo "Pick a username from the preset list:"
+        PS3="Enter number (or 0 to cancel): "
+        select username in "${USERNAMES[@]}"; do
+          if [ -z "$username" ]; then
+            if [ "${REPLY:-}" = "0" ] || [ "${REPLY:-}" = "q" ]; then
+              echo "Cancelled."
+              return 1
+            fi
+            echo "Invalid choice, try again."
+            continue
+          fi
+          SELECTED_CLIENT_NAME="$username"
+          return 0
+        done
+        ;;
+      2)
+        while true; do
+          if ! read -rp "Client name (1-32 letters, numbers, dash, or underscore; 0 to cancel): " username; then
+            return 1
+          fi
+          if [ "$username" = "0" ]; then
+            echo "Cancelled."
+            return 1
+          fi
+          if [[ "$username" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+            SELECTED_CLIENT_NAME="$username"
+            return 0
+          fi
+          echo "ERROR: enter 1-32 letters, numbers, dash, or underscore."
+        done
+        ;;
+      0|q|Q)
+        echo "Cancelled."
+        return 1
+        ;;
+      *)
+        echo "Invalid choice."
+        ;;
+    esac
+  done
+}
+
 add_client_config() {
   ensure_wireguard || return
   echo
   echo "=== Add a client config on ${VPS_NAME} ==="
-  echo "Pick a username from the list:"
 
-  PS3="Enter number (or 0 to cancel): "
-  local username
-  select username in "${USERNAMES[@]}"; do
-    if [ -z "$username" ]; then
-      if [ "${REPLY:-}" = "0" ] || [ "${REPLY:-}" = "q" ]; then
-        echo "Cancelled."
-        return
-      fi
-      echo "Invalid choice, try again."
-      continue
-    fi
-    break
-  done
+  select_wireguard_client_name || return
+  local username="$SELECTED_CLIENT_NAME"
 
   local out_file="${CONFIGS_DIR}/${username}-${VPS_NAME}.conf"
   acquire_lock || return 1
   refuse_symlink "$out_file" || return 1
+
+  if [ ! -f "$out_file" ] && grep -Fqx -- "# WG-CLIENT ${username}-${VPS_NAME}" "$WG_CONF"; then
+    echo "ERROR: a WireGuard peer named ${username}-${VPS_NAME} already exists in ${WG_CONF}." >&2
+    echo "Audit the existing peer or choose a different client name." >&2
+    return 1
+  fi
 
   if [ -f "$out_file" ]; then
     echo
