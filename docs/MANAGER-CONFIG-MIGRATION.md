@@ -6,12 +6,15 @@ The manager now reads VPS-specific settings from
 
 ## Existing server upgrade
 
-Run the upgrade script from the existing repository checkout, before manually
-running `git pull` or replacing `wg-client-manager.sh`:
+The old checkout does not contain the upgrade script yet, so first download
+the bootstrap script to a temporary location. Then pass the existing checkout
+path explicitly. Do this before manually running `git pull` or replacing
+`wg-client-manager.sh`:
 
 ```bash
-cd /path/to/WireGuardSetup
-sudo ./upgrade-wg-client-manager.sh origin master
+curl -fsSL https://raw.githubusercontent.com/Miracle1223/WireGuardSetup/feature/manager-config-auto-migration/upgrade-wg-client-manager.sh -o /tmp/upgrade-wg-client-manager.sh
+chmod 700 /tmp/upgrade-wg-client-manager.sh
+sudo /tmp/upgrade-wg-client-manager.sh /path/to/WireGuardSetup origin feature/manager-config-auto-migration
 ```
 
 The upgrade script fetches the requested revision without changing the
