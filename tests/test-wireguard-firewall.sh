@@ -38,7 +38,7 @@ comment=""
 args=("$@")
 for ((index = 0; index < ${#args[@]}; index++)); do
 	case "${args[index]}" in
-	-I|-D)
+	-I|-D|-C)
 		operation="${args[index]}"
 		chain="${args[index + 1]:-}"
 		position="${args[index + 2]:-}"
@@ -62,6 +62,21 @@ if [[ $operation == "-D" &&
 	exit 1
 fi
 
+if [[ $operation == "-C" && $chain == FORWARD &&
+        $comment == WG_PERMANENT_4_IN_* &&
+        ${WG_TEST_FAIL_PERMANENT_INSPECT:-no} == yes ]]; then
+        echo "injected permanent rule inspection failure" >&2
+        exit 2
+fi
+
+if [[ $operation == "-I" && $chain == FORWARD &&
+        $position == "1" &&
+        $comment == WG_PERMANENT_4_IN_* &&
+        ${WG_TEST_FAIL_PERMANENT_INSERT:-no} == yes ]]; then
+        echo "injected permanent rule insertion failure" >&2
+        exit 1
+fi
+
 exec "$WG_TEST_REAL_IPTABLES" "$@"
 WRAPPER
 chmod +x "$TEST_DIR/iptables"
@@ -74,12 +89,24 @@ fail() {
 }
 
 assert_guard_first() {
-	local chain="$1" marker first expected
-	marker="WG_GUARD_${chain}"
-	expected="-A $chain -m comment --comment $marker -j REJECT"
-	first="$(iptables -S "$chain" | awk -v chain="$chain" '$1 == "-A" && $2 == chain { print; exit }')"
-	[[ $first == "$expected" || $first == "-A $chain -m comment --comment \"$marker\" -j REJECT" ]] ||
-		fail "owned REJECT is not first in $chain (got: $first)"
+        local chain="$1" marker first expected quoted
+        marker="WG_GUARD_${chain}"
+        expected="-A $chain -m comment --comment $marker -j REJECT"
+        quoted="-A $chain -m comment --comment \"$marker\" -j REJECT"
+
+        first="$(iptables -S "$chain" |
+                awk -v chain="$chain" '$1 == "-A" && $2 == chain { print; exit }')"
+
+        case "$first" in
+                "$expected"|"$quoted"|\
+                "$expected --reject-with icmp-port-unreachable"|\
+                "$quoted --reject-with icmp-port-unreachable")
+                        return 0
+                        ;;
+                *)
+                        fail "owned REJECT is not first in $chain (got: $first)"
+                        ;;
+        esac
 }
 
 run_up() {
@@ -171,5 +198,71 @@ echo "Test 8: client-to-client forwarding is denied after initialization"
 run_up wgiso 10.77.8.0/24
 iptables -C WGF_wgiso -o wgiso -m comment --comment WG_HELPER_WGF_wgiso -j REJECT >/dev/null 2>&1 ||
 	fail "forward chain lacks the client-to-client isolation reject"
+
+echo "Test 9: displaced permanent denial is repositioned safely"
+
+run_up wgreorder 10.77.9.0/24
+
+iptables -I FORWARD 1 \
+        -m comment --comment WG_TEST_BROAD_ACCEPT -j ACCEPT
+
+run_up wgreorder 10.77.9.0/24
+
+permanent_position=$(iptables -S FORWARD |
+        awk '/WG_PERMANENT_4_IN_WGF_wgreorder/ {print NR; exit}')
+
+accept_position=$(iptables -S FORWARD |
+        awk '/WG_TEST_BROAD_ACCEPT/ {print NR; exit}')
+
+[[ -n $permanent_position && -n $accept_position &&
+        $permanent_position -lt $accept_position ]] ||
+        fail "permanent denial remains behind broad ACCEPT"
+
+echo "Test 10: duplicate permanent denials are cleaned up"
+
+run_up wgdup 10.77.10.0/24
+
+for _ in 1 2; do
+        iptables -I FORWARD 1 \
+                -o wgdup -d 10.77.10.0/24 \
+                -m comment --comment WG_PERMANENT_4_IN_WGF_wgdup \
+                -j REJECT
+done
+
+run_up wgdup 10.77.10.0/24
+
+[[ $(iptables -S FORWARD |
+        grep -Fc 'WG_PERMANENT_4_IN_WGF_wgdup') -eq 1 ]] ||
+        fail "duplicate permanent denials remain"
+
+echo "Test 11: permanent rule inspection failure keeps guard active"
+
+if output=$(WG_TEST_FAIL_PERMANENT_INSPECT=yes \
+        "$FIREWALL_SCRIPT" up wginspect eth0 51820 10.77.11.0/24 2>&1); then
+        fail "initialization succeeded despite inspection failure"
+fi
+
+[[ $output == *"could not inspect firewall rule or chain"* ]] ||
+        fail "inspection failure was not reported"
+
+iptables -C INPUT -i wginspect -s 10.77.11.0/24 \
+        -m comment --comment WG_HELPER_WGG4_wginspect \
+        -j WGG4_wginspect >/dev/null 2>&1 ||
+        fail "temporary guard was removed after inspection failure"
+
+echo "Test 12: permanent rule insertion failure keeps guard active"
+
+if output=$(WG_TEST_FAIL_PERMANENT_INSERT=yes \
+        "$FIREWALL_SCRIPT" up wginsert eth0 51820 10.77.12.0/24 2>&1); then
+        fail "initialization succeeded despite insertion failure"
+fi
+
+[[ $output == *"failed to install permanent IPv4 incoming forwarding denial"* ]] ||
+        fail "permanent rule insertion failure was not reported"
+
+iptables -C INPUT -i wginsert -s 10.77.12.0/24 \
+        -m comment --comment WG_HELPER_WGG4_wginsert \
+        -j WGG4_wginsert >/dev/null 2>&1 ||
+        fail "temporary guard was removed after insertion failure"
 
 echo "All isolated firewall regression checks passed."

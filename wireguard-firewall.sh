@@ -158,58 +158,81 @@ remove_rule() {
 }
 
 remove_rule_all() {
-	local cmd="$1" check_rc delete_rc delete_index=-1 chain output
-	shift
-	local -a delete_args=("$@") check_args=("$@") list_args=()
-	local index
+        local cmd="$1" check_rc delete_rc=-1 chain output
+        local jump_target="" index delete_index=-1
+        shift
+        local -a delete_args=("$@") check_args=("$@") list_args=()
 
-	for index in "${!delete_args[@]}"; do
-		if [[ ${delete_args[index]} == "-D" ]]; then
-			delete_index="$index"
-			break
-		fi
-	done
-	if [[ $delete_index -lt 0 || $((delete_index + 1)) -ge ${#delete_args[@]} ]]; then
-		log "invalid firewall deletion command: $cmd $*"
-		return 1
-	fi
+        for index in "${!delete_args[@]}"; do
+                case "${delete_args[index]}" in
+                -D)
+                        delete_index="$index"
+                        break
+                        ;;
+                esac
+        done
 
-	chain="${delete_args[delete_index + 1]}"
-	check_args[delete_index]="-C"
-	list_args=("${delete_args[@]:0:delete_index}" -S "$chain")
+        if [[ $delete_index -lt 0 || $((delete_index + 1)) -ge ${#delete_args[@]} ]]; then
+                log "invalid firewall deletion command: $cmd $*"
+                return 1
+        fi
 
-	while true; do
-		if output=$(LC_ALL=C "$cmd" "${check_args[@]}" 2>&1); then
-			if "$cmd" "${delete_args[@]}" >/dev/null 2>&1; then
-				continue
-			else
-				delete_rc=$?
-			fi
-			if output=$(LC_ALL=C "$cmd" "${check_args[@]}" 2>&1); then
-				log "failed to remove firewall rule: $cmd $* (exit $delete_rc)"
-				return 1
-			else
-				check_rc=$?
-			fi
-			if [[ $check_rc -eq 1 && $output == *"Bad rule"* ]] &&
-				LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
-				return 0
-			fi
-			log "failed to remove firewall rule: $cmd $* (exit $delete_rc; recheck exit $check_rc: $output)"
-			return 1
-		else
-			check_rc=$?
-		fi
+        chain="${delete_args[delete_index + 1]}"
+        check_args[delete_index]="-C"
+        list_args=("${delete_args[@]:0:delete_index}" -S "$chain")
 
-		# iptables reports a missing rule as "Bad rule"; check the chain as
-		# well so a missing chain/table or an inspection error is not ignored.
-		if [[ $check_rc -eq 1 && $output == *"Bad rule"* ]] &&
-			LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
-			return 0
-		fi
-		log "could not inspect firewall rule or chain: $cmd $* (exit $check_rc: $output)"
-		return 1
-	done
+        for index in "${!delete_args[@]}"; do
+                if [[ ${delete_args[index]} == "-j" ||
+                      ${delete_args[index]} == "--jump" ]]; then
+                        jump_target="${delete_args[index + 1]:-}"
+                        break
+                fi
+        done
+
+        while true; do
+                if output=$(LC_ALL=C "$cmd" "${check_args[@]}" 2>&1); then
+                        if "$cmd" "${delete_args[@]}" >/dev/null 2>&1; then
+                                continue
+                        else
+                                delete_rc=$?
+                        fi
+
+                        if output=$(LC_ALL=C "$cmd" "${check_args[@]}" 2>&1); then
+                                log "failed to remove firewall rule: $cmd $* (exit $delete_rc)"
+                                return 1
+                        else
+                                check_rc=$?
+                        fi
+
+                        if [[ $check_rc -eq 1 && $output == *"Bad rule"* ]] &&
+                                LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
+                                return 0
+                        fi
+
+                        log "failed to remove firewall rule: $cmd $* (exit $delete_rc; recheck exit $check_rc: $output)"
+                        return 1
+                else
+                        check_rc=$?
+                fi
+
+                # A missing rule is harmless if its source chain is readable.
+                if [[ $check_rc -eq 1 && $output == *"Bad rule"* ]] &&
+                        LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
+                        return 0
+                fi
+
+                # A jump to a nonexistent destination chain cannot exist.
+                # Treat it as absent only when the source chain is readable
+                # and iptables explicitly identifies the missing target.
+                if [[ $check_rc -eq 2 && -n $jump_target &&
+                      $output == *"Chain '$jump_target' does not exist"* ]] &&
+                        LC_ALL=C "$cmd" "${list_args[@]}" >/dev/null 2>&1; then
+                        return 0
+                fi
+
+                log "could not inspect firewall rule or chain: $cmd $* (exit $check_rc: $output)"
+                return 1
+        done
 }
 
 owner_tag() {
@@ -346,22 +369,34 @@ ensure_guard_chain() {
 }
 
 guard_rule_is_first() {
-	local cmd="$1" chain="$2" marker="$3" rules line first_rule=""
-	local expected="-A $chain -m comment --comment $marker -j REJECT"
+        local cmd="$1" chain="$2" marker="$3" rules line first_rule=""
+        local expected="-A $chain -m comment --comment $marker -j REJECT"
+        local quoted="-A $chain -m comment --comment \"$marker\" -j REJECT"
 
-	if ! rules=$("$cmd" -S "$chain" 2>/dev/null); then
-		log "could not inspect fail-closed guard chain $chain"
-		return 2
-	fi
+        if ! rules=$("$cmd" -S "$chain" 2>/dev/null); then
+                log "could not inspect fail-closed guard chain $chain"
+                return 2
+        fi
 
-	while IFS= read -r line; do
-		if [[ $line == "-A $chain "* ]]; then
-			first_rule="$line"
-			break
-		fi
-	done <<<"$rules"
+        while IFS= read -r line; do
+                if [[ $line == "-A $chain "* ]]; then
+                        first_rule="$line"
+                        break
+                fi
+        done <<<"$rules"
 
-	[[ $first_rule == "$expected" || $first_rule == "-A $chain -m comment --comment \"$marker\" -j REJECT" ]]
+        case "$first_rule" in
+                "$expected"|"$quoted")
+                        return 0
+                        ;;
+                "$expected --reject-with icmp-port-unreachable"|\
+                "$quoted --reject-with icmp-port-unreachable")
+                        return 0
+                        ;;
+                *)
+                        return 1
+                        ;;
+        esac
 }
 
 verify_guard_rule_first() {
@@ -461,44 +496,50 @@ add_server_port_rules_ipv4() {
 }
 
 ensure_permanent_incoming_deny_ipv4() {
-	local wg_iface="$1" vpn_cidr="$2" marker rules line first_rule=""
-	marker="WG_PERMANENT_4_IN_${CHAIN4_FORWARD}"
+        local wg_iface="$1" vpn_cidr="$2"
+        local marker rules count
 
-	if ! rules=$(iptables -S FORWARD 2>/dev/null); then
-		log "could not inspect IPv4 FORWARD rules for permanent incoming denial"
-		return 1
-	fi
-	while IFS= read -r line; do
-		if [[ $line == "-A FORWARD "* ]]; then
-			first_rule="$line"
-			break
-		fi
-	done <<<"$rules"
-	if [[ $first_rule == "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment $marker -j REJECT" ||
-		$first_rule == "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment \"$marker\" -j REJECT" ]]; then
-		return 0
-	fi
+        marker="WG_PERMANENT_4_IN_${CHAIN4_FORWARD}"
 
-	if ! iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$marker" -j REJECT; then
-		log "failed to install permanent IPv4 incoming forwarding denial"
-		return 1
-	fi
-	if ! rules=$(iptables -S FORWARD 2>/dev/null); then
-		log "could not verify permanent IPv4 incoming forwarding denial"
-		return 1
-	fi
-	first_rule=""
-	while IFS= read -r line; do
-		if [[ $line == "-A FORWARD "* ]]; then
-			first_rule="$line"
-			break
-		fi
-	done <<<"$rules"
-	if [[ $first_rule != "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment $marker -j REJECT" &&
-		$first_rule != "-A FORWARD -o $wg_iface -d $vpn_cidr -m comment --comment \"$marker\" -j REJECT" ]]; then
-		log "permanent IPv4 incoming forwarding denial is not the first FORWARD rule"
-		return 1
-	fi
+        # Remove every copy of this exact owned rule.
+        # remove_rule_all also fails closed on inspection/deletion errors.
+        remove_rule_all iptables -D FORWARD \
+                -o "$wg_iface" \
+                -d "$vpn_cidr" \
+                -m comment --comment "$marker" \
+                -j REJECT || return 1
+
+        # Install one canonical permanent denial at the top.
+        # up_ipv4 subsequently inserts the managed exceptions above it.
+        if ! iptables -I FORWARD 1 \
+                -o "$wg_iface" \
+                -d "$vpn_cidr" \
+                -m comment --comment "$marker" \
+                -j REJECT; then
+                log "failed to install permanent IPv4 incoming forwarding denial"
+                return 1
+        fi
+
+        # Verify the rule and ensure there is exactly one owned copy.
+        if ! rules=$(iptables -S FORWARD 2>&1); then
+                log "could not inspect FORWARD after installing permanent IPv4 denial: $rules"
+                return 1
+        fi
+
+        count=$(printf '%s\n' "$rules" |
+                grep -Fc -- "$marker" || true)
+
+        if [[ $count -ne 1 ]] ||
+                ! iptables -C FORWARD \
+                        -o "$wg_iface" \
+                        -d "$vpn_cidr" \
+                        -m comment --comment "$marker" \
+                        -j REJECT >/dev/null 2>&1; then
+                log "permanent IPv4 incoming forwarding denial verification failed"
+                return 1
+        fi
+
+        return 0
 }
 
 up_ipv4() {
