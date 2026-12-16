@@ -257,12 +257,21 @@ delete_chain() {
 }
 
 ensure_guard_chain() {
-	local cmd="$1" chain="$2" first_rule marker
+	local cmd="$1" chain="$2" marker rc
 	marker="WG_GUARD_${chain}"
+
 	if "$cmd" -nL "$chain" >/dev/null 2>&1; then
-		first_rule="$("$cmd" -S "$chain" | sed -n '2p')"
-		if [[ $first_rule != "-A $chain -j REJECT" ]] &&
-			! { [[ $first_rule == *" -j REJECT" ]] && rule_has_owner "$first_rule" "$marker"; }; then
+		# Require the exact owned REJECT rule. A legacy untagged REJECT
+		# is not sufficient because cleanup/verification must identify
+		# the helper's guard rule unambiguously.
+		if "$cmd" -C "$chain" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1; then
+			return 0
+		else
+			rc=$?
+			if [[ $rc -ne 1 ]]; then
+				log "could not inspect fail-closed guard chain $chain (exit $rc)"
+				return 1
+			fi
 			"$cmd" -I "$chain" 1 -m comment --comment "$marker" -j REJECT
 		fi
 	else
@@ -280,25 +289,64 @@ add_fail_closed_guard_ipv4() {
 	iptables -I FORWARD 1 -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
 }
 
-remove_fail_closed_guard_ipv4() {
-	local owner
-	owner="$(owner_tag "$CHAIN4_GUARD")"
-	remove_rule_all iptables -D FORWARD -o "$1" -d "$2" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
-	remove_rule_all iptables -D FORWARD -i "$1" -s "$2" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
-	remove_rule_all iptables -D INPUT -i "$1" -s "$2" -m comment --comment "$owner" -j "$CHAIN4_GUARD"
-	delete_owned_guard_chain_ipv4
+remove_owned_rule_all_ipv4() {
+	local cmd="$1"
+	shift
+	local rc
+
+	# Arguments are the rule specification after the command, e.g.:
+	# INPUT -i wg0 ... -j WGG4_wg0
+	while true; do
+		if "$cmd" -C "$@" >/dev/null 2>&1; then
+			if ! "$cmd" -D "$@"; then
+				log "failed to remove owned IPv4 firewall rule: $cmd -D $*"
+				return 1
+			fi
+		else
+			rc=$?
+			# iptables -C returns 1 when a rule is absent. Other
+			# statuses indicate an inspection error and must fail closed.
+			if [[ $rc -ne 1 ]]; then
+				log "could not inspect IPv4 firewall rule: $cmd -C $* (exit $rc)"
+				return 1
+			fi
+			break
+		fi
+	done
 }
 
-delete_owned_guard_chain_ipv4() {
+remove_fail_closed_guard_ipv4() {
+	local wg_iface="$1" vpn_cidr="$2" owner
+	owner="$(owner_tag "$CHAIN4_GUARD")"
+
+	# Remove only jumps carrying this helper's ownership comment.
+	remove_owned_rule_all_ipv4 iptables FORWARD -o "$wg_iface" -d "$vpn_cidr" \
+		-m comment --comment "$owner" -j "$CHAIN4_GUARD" || return 1
+	remove_owned_rule_all_ipv4 iptables FORWARD -i "$wg_iface" -s "$vpn_cidr" \
+		-m comment --comment "$owner" -j "$CHAIN4_GUARD" || return 1
+	remove_owned_rule_all_ipv4 iptables INPUT -i "$wg_iface" -s "$vpn_cidr" \
+		-m comment --comment "$owner" -j "$CHAIN4_GUARD" || return 1
+
+	# Keep the guard chain and its unconditional REJECT rule populated.
+	# An unreferenced, populated chain is harmless and safe to reuse.
+	verify_guard_chain_ipv4
+}
+
+verify_guard_chain_ipv4() {
 	local marker="WG_GUARD_${CHAIN4_GUARD}"
-	iptables -nL "$CHAIN4_GUARD" >/dev/null 2>&1 || return 0
-	iptables -C "$CHAIN4_GUARD" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1 || return 0
-	iptables -D "$CHAIN4_GUARD" -m comment --comment "$marker" -j REJECT || {
-		log "failed to remove owned temporary guard rule from $CHAIN4_GUARD"
+	local rc
+
+	if ! iptables -nL "$CHAIN4_GUARD" >/dev/null 2>&1; then
+		log "IPv4 fail-closed guard chain $CHAIN4_GUARD is missing or unreadable"
 		return 1
-	}
-	if ! iptables -X "$CHAIN4_GUARD" 2>/dev/null; then
-		log "preserved non-empty or referenced guard chain $CHAIN4_GUARD"
+	fi
+
+	if iptables -C "$CHAIN4_GUARD" -m comment --comment "$marker" -j REJECT >/dev/null 2>&1; then
+		return 0
+	else
+		rc=$?
+		log "IPv4 fail-closed guard rule is missing or cannot be verified in $CHAIN4_GUARD (exit $rc)"
+		return 1
 	fi
 }
 
@@ -461,16 +509,40 @@ down_ipv6() {
 }
 
 verify_guard_removed_ipv4() {
-	local wg_iface="$1" vpn_cidr="$2"
-	if iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
-		iptables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
-		iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j "$CHAIN4_GUARD" >/dev/null 2>&1 ||
-		iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -j REJECT >/dev/null 2>&1 ||
-		iptables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -j REJECT >/dev/null 2>&1 ||
-		iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -j REJECT >/dev/null 2>&1; then
+	local wg_iface="$1" vpn_cidr="$2" owner rc
+
+	owner="$(owner_tag "$CHAIN4_GUARD")"
+
+	# Check the exact ownership-tagged jumps installed by
+	# add_fail_closed_guard_ipv4(). Do not mistake unrelated legacy
+	# REJECT rules for leftover temporary guards.
+	if iptables -C INPUT -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD" >/dev/null 2>&1; then
+		log "IPv4 temporary guard reference remains in INPUT"
 		return 1
+	else
+		rc=$?
+		[[ $rc -eq 1 ]] || { log "could not verify IPv4 INPUT guard reference (exit $rc)"; return 1; }
 	fi
-	return 0
+
+	if iptables -C FORWARD -i "$wg_iface" -s "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD" >/dev/null 2>&1; then
+		log "IPv4 temporary guard reference remains in FORWARD ingress"
+		return 1
+	else
+		rc=$?
+		[[ $rc -eq 1 ]] || { log "could not verify IPv4 FORWARD ingress guard reference (exit $rc)"; return 1; }
+	fi
+
+	if iptables -C FORWARD -o "$wg_iface" -d "$vpn_cidr" -m comment --comment "$owner" -j "$CHAIN4_GUARD" >/dev/null 2>&1; then
+		log "IPv4 temporary guard reference remains in FORWARD egress"
+		return 1
+	else
+		rc=$?
+		[[ $rc -eq 1 ]] || { log "could not verify IPv4 FORWARD egress guard reference (exit $rc)"; return 1; }
+	fi
+
+	# The chain is intentionally retained, but it must remain populated
+	# with its unconditional REJECT rule for safe reuse on the next update.
+	verify_guard_chain_ipv4
 }
 
 verify_permanent_ipv4() {
