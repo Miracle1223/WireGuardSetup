@@ -85,3 +85,16 @@ Native firewalld/nftables policy ownership is not fully rewritten. The helper
 uses iptables/ip6tables so it can work with iptables-nft on modern systems
 without introducing a second complete firewall implementation. Production
 firewalld/nftables hosts should be staged and audited before rollout.
+
+## Round 3 Finding Status
+
+| ID | Status | Evidence |
+|---|---|---|
+| R3-01 | FIXED | Temporary IPv4/IPv6 guards use dedicated chains (`WGG4_<iface>` / `WGG6_<iface>`), while permanent unsolicited incoming forwarding denials use unique iptables comment ownership. |
+| R3-02 | FIXED | Temporary guard cleanup removes only guard-chain jumps and legacy exact guard rules; permanent comment-owned denials are removed independently during shutdown/replacement. |
+| R3-03 | FIXED | Successful `up` verifies the permanent incoming forwarding denial and absence of temporary guard jumps/chains before reporting success. |
+| R3-04 | PARTIALLY FIXED | Update failures leave guard chains installed in place. True cross-table/cross-address-family transactions remain dependent on staging, because iptables has no single atomic transaction spanning filter and NAT tables. |
+
+The helper does not flush global firewall tables. Existing host rules are
+preserved, while dedicated managed chains and comment-owned permanent rules
+remain idempotent and interface-specific.

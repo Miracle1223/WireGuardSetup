@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed the fail-closed guard cleanup regression by separating temporary guard
+  chains from the permanent, uniquely owned incoming-forwarding denial.
+- Added post-install verification that the permanent IPv4/IPv6 incoming denial
+  remains present and temporary guard rules are gone.
 - Hardened WireGuard firewall rule ordering so managed egress restrictions and
   peer/cross-VPN denies precede established return acceptance.
 - Added fail-closed WireGuard guard rules during firewall replacement and
