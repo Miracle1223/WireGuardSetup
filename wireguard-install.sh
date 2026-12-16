@@ -3,11 +3,16 @@
 set -euo pipefail
 umask 077
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+WG_FIREWALL_HELPER_SOURCE="${SCRIPT_DIR}/wireguard-firewall.sh"
+WG_FIREWALL_HELPER_TARGET="/etc/wireguard/wg-firewall.sh"
+
 SUDO_USER="${SUDO_USER:-}"
 SERVER_PUB_NIC=""
 SERVER_WG_NIC=""
 SERVER_WG_IPV4=""
 SERVER_WG_IPV6=""
+IPV6_SUPPORT=""
 SERVER_PORT=""
 CLIENT_DNS_1=""
 CLIENT_DNS_2=""
@@ -34,6 +39,147 @@ function installPackages() {
 		echo "Please check your internet connection and package sources."
 		exit 1
 	fi
+}
+
+function die() {
+	echo -e "${RED}ERROR:${NC} $*" >&2
+	exit 1
+}
+
+function validIPv4() {
+	local ip="${1:-}" octet
+	local -a octets
+	[[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+	IFS=. read -r -a octets <<<"$ip"
+	for octet in "${octets[@]}"; do
+		[[ $octet -le 255 ]] || return 1
+	done
+	return 0
+}
+
+function validIPv6() {
+	[[ ${1:-} =~ ^[0-9A-Fa-f:]+$ && ${1:-} == *:* ]]
+}
+
+function validInterfaceName() {
+	[[ ${1:-} =~ ^[A-Za-z0-9_.:-]{1,15}$ ]]
+}
+
+function validPort() {
+	[[ ${1:-} =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+function validEndpointHost() {
+	[[ ${1:-} =~ ^[A-Za-z0-9_.:-]+$ ]]
+}
+
+function validCIDRList() {
+	local value="${1:-}" item
+	[[ -n $value ]] || return 1
+	value="${value//,/ }"
+	for item in $value; do
+		if [[ $item == *:* ]]; then
+			[[ $item =~ ^[0-9A-Fa-f:]+/[0-9]{1,3}$ ]] || return 1
+		else
+			[[ $item =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
+		fi
+	done
+	return 0
+}
+
+function wireguardIPv4CIDR() {
+	local ip="$1"
+	echo "${ip%.*}.0/24"
+}
+
+function wireguardIPv6CIDR() {
+	local ip="$1"
+	if [[ $ip == *::* ]]; then
+		echo "${ip%%::*}::/64"
+	else
+		awk -F: '{print $1":"$2":"$3":"$4"::/64"}' <<<"$ip"
+	fi
+}
+
+function clientIPv6ForSuffix() {
+	local server_ip="$1" suffix="$2"
+	if [[ $server_ip == *::* ]]; then
+		echo "${server_ip%%::*}::${suffix}"
+	else
+		awk -F: -v suffix="$suffix" '{print $1":"$2":"$3":"$4"::"suffix}' <<<"$server_ip"
+	fi
+}
+
+function installWireGuardFirewallHelper() {
+	if [ ! -f "$WG_FIREWALL_HELPER_SOURCE" ]; then
+		die "Missing ${WG_FIREWALL_HELPER_SOURCE}; cannot install firewall policy helper."
+	fi
+	install -m 700 -o root -g root "$WG_FIREWALL_HELPER_SOURCE" "$WG_FIREWALL_HELPER_TARGET"
+}
+
+function writeParams() {
+	{
+		printf 'SERVER_PUB_IP=%s\n' "$SERVER_PUB_IP"
+		printf 'SERVER_PUB_NIC=%s\n' "$SERVER_PUB_NIC"
+		printf 'SERVER_WG_NIC=%s\n' "$SERVER_WG_NIC"
+		printf 'SERVER_WG_IPV4=%s\n' "$SERVER_WG_IPV4"
+		printf 'SERVER_WG_IPV6=%s\n' "$SERVER_WG_IPV6"
+		printf 'IPV6_SUPPORT=%s\n' "$IPV6_SUPPORT"
+		printf 'SERVER_PORT=%s\n' "$SERVER_PORT"
+		printf 'SERVER_PUB_KEY=%s\n' "$SERVER_PUB_KEY"
+		printf 'CLIENT_DNS_1=%s\n' "$CLIENT_DNS_1"
+		printf 'CLIENT_DNS_2=%s\n' "$CLIENT_DNS_2"
+		printf 'ALLOWED_IPS=%s\n' "$ALLOWED_IPS"
+	} >/etc/wireguard/params
+	chmod 600 /etc/wireguard/params
+}
+
+function loadParams() {
+	local line key value params_file="/etc/wireguard/params"
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ -z $line || $line == \#* || $line != *=* ]] && continue
+		key="${line%%=*}"
+		value="${line#*=}"
+		case "$key" in
+		SERVER_PUB_IP) SERVER_PUB_IP="$value" ;;
+		SERVER_PUB_NIC) SERVER_PUB_NIC="$value" ;;
+		SERVER_WG_NIC) SERVER_WG_NIC="$value" ;;
+		SERVER_WG_IPV4) SERVER_WG_IPV4="$value" ;;
+		SERVER_WG_IPV6) SERVER_WG_IPV6="$value" ;;
+		IPV6_SUPPORT) IPV6_SUPPORT="$value" ;;
+		SERVER_PORT) SERVER_PORT="$value" ;;
+		SERVER_PUB_KEY) SERVER_PUB_KEY="$value" ;;
+		CLIENT_DNS_1) CLIENT_DNS_1="$value" ;;
+		CLIENT_DNS_2) CLIENT_DNS_2="$value" ;;
+		ALLOWED_IPS) ALLOWED_IPS="$value" ;;
+		esac
+	done <"$params_file"
+
+	[[ -n ${IPV6_SUPPORT:-} ]] || {
+		if [[ -n ${SERVER_WG_IPV6:-} ]]; then
+			IPV6_SUPPORT="yes"
+		else
+			IPV6_SUPPORT="no"
+		fi
+	}
+	validEndpointHost "$SERVER_PUB_IP" || die "Invalid SERVER_PUB_IP in ${params_file}"
+	validInterfaceName "$SERVER_PUB_NIC" || die "Invalid SERVER_PUB_NIC in ${params_file}"
+	validInterfaceName "$SERVER_WG_NIC" || die "Invalid SERVER_WG_NIC in ${params_file}"
+	validIPv4 "$SERVER_WG_IPV4" || die "Invalid SERVER_WG_IPV4 in ${params_file}"
+	[[ $IPV6_SUPPORT == "no" ]] || validIPv6 "$SERVER_WG_IPV6" || die "Invalid SERVER_WG_IPV6 in ${params_file}"
+	validPort "$SERVER_PORT" || die "Invalid SERVER_PORT in ${params_file}"
+	validCIDRList "$ALLOWED_IPS" || die "Invalid ALLOWED_IPS in ${params_file}"
+}
+
+function getClientExportDir() {
+	local export_dir="${WG_CLIENT_EXPORT_DIR:-/root/wireguard-clients}"
+	if [ -L "$export_dir" ]; then
+		die "Refusing to use symlinked client export directory: ${export_dir}"
+	fi
+	mkdir -p "$export_dir"
+	chown root:root "$export_dir"
+	chmod 700 "$export_dir"
+	echo "$export_dir"
 }
 
 function isRoot() {
@@ -154,29 +300,39 @@ function installQuestions() {
 		# Detect public IPv6 address
 		SERVER_PUB_IP=$(ip -6 addr | sed -ne 's|^.* inet6 \([^/]*\)/.* scope global.*$|\1|p' | head -1)
 	fi
-	read -rp "IPv4 or IPv6 public address: " -e -i "${SERVER_PUB_IP}" SERVER_PUB_IP
+	while true; do
+		read -rp "IPv4, IPv6, or DNS public endpoint: " -e -i "${SERVER_PUB_IP}" SERVER_PUB_IP
+		validEndpointHost "${SERVER_PUB_IP:-}" && break
+	done
 
 	# Detect public interface and pre-fill for the user
 	SERVER_NIC="$(ip -4 route ls | grep default | awk '/dev/ {for (i=1; i<=NF; i++) if ($i == "dev") print $(i+1)}' | head -1)"
-	until [[ ${SERVER_PUB_NIC:-} =~ ^[a-zA-Z0-9_]+$ ]]; do
+	until validInterfaceName "${SERVER_PUB_NIC:-}"; do
 		read -rp "Public interface: " -e -i "${SERVER_NIC}" SERVER_PUB_NIC
 	done
 
-	until [[ ${SERVER_WG_NIC:-} =~ ^[a-zA-Z0-9_]+$ && ${#SERVER_WG_NIC} -lt 16 ]]; do
+	until validInterfaceName "${SERVER_WG_NIC:-}"; do
 		read -rp "WireGuard interface name: " -e -i wg0 SERVER_WG_NIC
 	done
 
-	until [[ ${SERVER_WG_IPV4:-} =~ ^([0-9]{1,3}\.){3} ]]; do
+	until validIPv4 "${SERVER_WG_IPV4:-}"; do
 		read -rp "Server WireGuard IPv4: " -e -i 10.66.66.1 SERVER_WG_IPV4
 	done
 
-	until [[ ${SERVER_WG_IPV6:-} =~ ^([a-f0-9]{1,4}:){3,4}: ]]; do
-		read -rp "Server WireGuard IPv6: " -e -i fd42:42:42::1 SERVER_WG_IPV6
+	until [[ ${IPV6_SUPPORT:-} =~ ^(yes|no)$ ]]; do
+		read -rp "Enable IPv6 for VPN clients? [yes/no]: " -e -i yes IPV6_SUPPORT
 	done
+	if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+		until validIPv6 "${SERVER_WG_IPV6:-}"; do
+			read -rp "Server WireGuard IPv6: " -e -i fd42:42:42::1 SERVER_WG_IPV6
+		done
+	else
+		SERVER_WG_IPV6=""
+	fi
 
 	# Generate random number within private ports range
 	RANDOM_PORT=$(shuf -i49152-65535 -n1)
-	until [[ ${SERVER_PORT:-} =~ ^[0-9]+$ ]] && [ "${SERVER_PORT}" -ge 1 ] && [ "${SERVER_PORT}" -le 65535 ]; do
+	until validPort "${SERVER_PORT:-}"; do
 		read -rp "Server WireGuard port [1-65535]: " -e -i "${RANDOM_PORT}" SERVER_PORT
 	done
 
@@ -191,11 +347,19 @@ function installQuestions() {
 		fi
 	done
 
-	until [[ ${ALLOWED_IPS:-} =~ ^.+$ ]]; do
+	until validCIDRList "${ALLOWED_IPS:-}"; do
 		echo -e "\nWireGuard uses a parameter called AllowedIPs to determine what is routed over the VPN."
-		read -rp "Allowed IPs list for generated clients (leave default to route everything): " -e -i '0.0.0.0/0,::/0' ALLOWED_IPS
+		if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+			read -rp "Allowed IPs list for generated clients (leave default to route everything): " -e -i '0.0.0.0/0,::/0' ALLOWED_IPS
+		else
+			read -rp "Allowed IPs list for generated clients (IPv4-only): " -e -i '0.0.0.0/0' ALLOWED_IPS
+		fi
 		if [[ ${ALLOWED_IPS} == "" ]]; then
-			ALLOWED_IPS="0.0.0.0/0,::/0"
+			if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+				ALLOWED_IPS="0.0.0.0/0,::/0"
+			else
+				ALLOWED_IPS="0.0.0.0/0"
+			fi
 		fi
 	done
 
@@ -252,59 +416,51 @@ function installWireGuard() {
 
 	# Make sure the directory exists (this does not seem the be the case on fedora)
 	mkdir -p /etc/wireguard
-
-	chmod 600 -R /etc/wireguard/
+	chown root:root /etc/wireguard
+	chmod 700 /etc/wireguard
+	installWireGuardFirewallHelper
 
 	SERVER_PRIV_KEY=$(wg genkey)
 	SERVER_PUB_KEY=$(echo "${SERVER_PRIV_KEY}" | wg pubkey)
 
 	# Save WireGuard settings
-	echo "SERVER_PUB_IP=${SERVER_PUB_IP}
-SERVER_PUB_NIC=${SERVER_PUB_NIC}
-SERVER_WG_NIC=${SERVER_WG_NIC}
-SERVER_WG_IPV4=${SERVER_WG_IPV4}
-SERVER_WG_IPV6=${SERVER_WG_IPV6}
-SERVER_PORT=${SERVER_PORT}
-SERVER_PRIV_KEY=${SERVER_PRIV_KEY}
-SERVER_PUB_KEY=${SERVER_PUB_KEY}
-CLIENT_DNS_1=${CLIENT_DNS_1}
-CLIENT_DNS_2=${CLIENT_DNS_2}
-ALLOWED_IPS=${ALLOWED_IPS}" >/etc/wireguard/params
+	writeParams
 
 	# Add server interface
+	if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+		SERVER_ADDRESS_LINE="${SERVER_WG_IPV4}/24,${SERVER_WG_IPV6}/64"
+		WG_IPV6_CIDR="$(wireguardIPv6CIDR "$SERVER_WG_IPV6")"
+	else
+		SERVER_ADDRESS_LINE="${SERVER_WG_IPV4}/24"
+		WG_IPV6_CIDR=""
+	fi
+	WG_IPV4_CIDR="$(wireguardIPv4CIDR "$SERVER_WG_IPV4")"
+
 	echo "[Interface]
-Address = ${SERVER_WG_IPV4}/24,${SERVER_WG_IPV6}/64
+Address = ${SERVER_ADDRESS_LINE}
 ListenPort = ${SERVER_PORT}
 PrivateKey = ${SERVER_PRIV_KEY}" >"/etc/wireguard/${SERVER_WG_NIC}.conf"
+	chmod 600 "/etc/wireguard/${SERVER_WG_NIC}.conf"
 
-	if pgrep firewalld; then
-		FIREWALLD_IPV4_ADDRESS=$(echo "${SERVER_WG_IPV4}" | cut -d"." -f1-3)".0"
-		FIREWALLD_IPV6_ADDRESS=$(echo "${SERVER_WG_IPV6}" | sed 's/:[^:]*$/:0/')
-		echo "PostUp = firewall-cmd --zone=public --add-interface=${SERVER_WG_NIC} && firewall-cmd --add-port ${SERVER_PORT}/udp && firewall-cmd --add-rich-rule='rule family=ipv4 source address=${FIREWALLD_IPV4_ADDRESS}/24 masquerade' && firewall-cmd --add-rich-rule='rule family=ipv6 source address=${FIREWALLD_IPV6_ADDRESS}/24 masquerade'
-PostDown = firewall-cmd --zone=public --add-interface=${SERVER_WG_NIC} && firewall-cmd --remove-port ${SERVER_PORT}/udp && firewall-cmd --remove-rich-rule='rule family=ipv4 source address=${FIREWALLD_IPV4_ADDRESS}/24 masquerade' && firewall-cmd --remove-rich-rule='rule family=ipv6 source address=${FIREWALLD_IPV6_ADDRESS}/24 masquerade'" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
+	if [[ -n $WG_IPV6_CIDR ]]; then
+		echo "PostUp = ${WG_FIREWALL_HELPER_TARGET} up ${SERVER_WG_NIC} ${SERVER_PUB_NIC} ${SERVER_PORT} ${WG_IPV4_CIDR} ${WG_IPV6_CIDR}
+PostDown = ${WG_FIREWALL_HELPER_TARGET} down ${SERVER_WG_NIC} ${SERVER_PUB_NIC} ${SERVER_PORT} ${WG_IPV4_CIDR} ${WG_IPV6_CIDR}" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
 	else
-		echo "PostUp = iptables -I INPUT -p udp --dport ${SERVER_PORT} -j ACCEPT
-PostUp = iptables -I FORWARD -i ${SERVER_PUB_NIC} -o ${SERVER_WG_NIC} -j ACCEPT
-PostUp = iptables -I FORWARD -i ${SERVER_WG_NIC} -j ACCEPT
-PostUp = iptables -t nat -A POSTROUTING -o ${SERVER_PUB_NIC} -j MASQUERADE
-PostUp = ip6tables -I FORWARD -i ${SERVER_WG_NIC} -j ACCEPT
-PostUp = ip6tables -t nat -A POSTROUTING -o ${SERVER_PUB_NIC} -j MASQUERADE
-PostDown = iptables -D INPUT -p udp --dport ${SERVER_PORT} -j ACCEPT
-PostDown = iptables -D FORWARD -i ${SERVER_PUB_NIC} -o ${SERVER_WG_NIC} -j ACCEPT
-PostDown = iptables -D FORWARD -i ${SERVER_WG_NIC} -j ACCEPT
-PostDown = iptables -t nat -D POSTROUTING -o ${SERVER_PUB_NIC} -j MASQUERADE
-PostDown = ip6tables -D FORWARD -i ${SERVER_WG_NIC} -j ACCEPT
-PostDown = ip6tables -t nat -D POSTROUTING -o ${SERVER_PUB_NIC} -j MASQUERADE" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
+		echo "PostUp = ${WG_FIREWALL_HELPER_TARGET} up ${SERVER_WG_NIC} ${SERVER_PUB_NIC} ${SERVER_PORT} ${WG_IPV4_CIDR}
+PostDown = ${WG_FIREWALL_HELPER_TARGET} down ${SERVER_WG_NIC} ${SERVER_PUB_NIC} ${SERVER_PORT} ${WG_IPV4_CIDR}" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
 	fi
 
 	# Enable routing on the server
-	echo "net.ipv4.ip_forward = 1
+	if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+		echo "net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1" >/etc/sysctl.d/wg.conf
-
-	if [[ ${OS} == 'fedora' ]]; then
-		chmod -v 700 /etc/wireguard
-		chmod -v 600 /etc/wireguard/*
+	else
+		echo "net.ipv4.ip_forward = 1" >/etc/sysctl.d/wg.conf
 	fi
+
+	chmod 700 /etc/wireguard
+	find /etc/wireguard -type f -exec chmod 600 {} \;
+	chmod 700 "$WG_FIREWALL_HELPER_TARGET"
 
 	if [[ ${OS} == 'alpine' ]]; then
 		sysctl -p /etc/sysctl.d/wg.conf
@@ -351,6 +507,12 @@ net.ipv6.conf.all.forwarding = 1" >/etc/sysctl.d/wg.conf
 }
 
 function newClient() {
+	CLIENT_NAME=""
+	CLIENT_EXISTS="0"
+	IPV4_EXISTS="0"
+	IPV6_EXISTS="0"
+	DOT_EXISTS="0"
+
 	# If SERVER_PUB_IP is IPv6, add brackets if missing
 	if [[ ${SERVER_PUB_IP} =~ .*:.* ]]; then
 		if [[ ${SERVER_PUB_IP} != *"["* ]] || [[ ${SERVER_PUB_IP} != *"]"* ]]; then
@@ -376,7 +538,7 @@ function newClient() {
 	done
 
 	for DOT_IP in {2..254}; do
-		DOT_EXISTS=$(grep -c "${SERVER_WG_IPV4::-1}${DOT_IP}" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
+		DOT_EXISTS=$(grep -c -F "${SERVER_WG_IPV4%.*}.${DOT_IP}/32" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
 		if [[ ${DOT_EXISTS} == '0' ]]; then
 			break
 		fi
@@ -393,7 +555,11 @@ function newClient() {
 	until [[ ${IPV4_EXISTS:-0} == '0' ]]; do
 		read -rp "Client WireGuard IPv4: ${BASE_IP}." -e -i "${DOT_IP}" DOT_IP
 		CLIENT_WG_IPV4="${BASE_IP}.${DOT_IP}"
-		IPV4_EXISTS=$(grep -c "$CLIENT_WG_IPV4/32" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
+		if ! validIPv4 "$CLIENT_WG_IPV4"; then
+			IPV4_EXISTS=1
+		else
+			IPV4_EXISTS=$(grep -c -F "$CLIENT_WG_IPV4/32" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
+		fi
 
 		if [[ ${IPV4_EXISTS} != 0 ]]; then
 			echo ""
@@ -402,31 +568,48 @@ function newClient() {
 		fi
 	done
 
-	BASE_IP=$(echo "$SERVER_WG_IPV6" | awk -F '::' '{ print $1 }')
-	IPV6_EXISTS=1
-	until [[ ${IPV6_EXISTS:-0} == '0' ]]; do
-		read -rp "Client WireGuard IPv6: ${BASE_IP}::" -e -i "${DOT_IP}" DOT_IP
-		CLIENT_WG_IPV6="${BASE_IP}::${DOT_IP}"
-		IPV6_EXISTS=$(grep -c "${CLIENT_WG_IPV6}/128" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
+	if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+		BASE_IP=$(wireguardIPv6CIDR "$SERVER_WG_IPV6")
+		BASE_IP="${BASE_IP%::/64}"
+		IPV6_EXISTS=1
+		until [[ ${IPV6_EXISTS:-0} == '0' ]]; do
+			read -rp "Client WireGuard IPv6: ${BASE_IP}::" -e -i "${DOT_IP}" DOT_IP
+			CLIENT_WG_IPV6=$(clientIPv6ForSuffix "$SERVER_WG_IPV6" "$DOT_IP")
+			IPV6_EXISTS=$(grep -c -F "${CLIENT_WG_IPV6}/128" "/etc/wireguard/${SERVER_WG_NIC}.conf" || true)
 
-		if [[ ${IPV6_EXISTS} != 0 ]]; then
-			echo ""
-			echo -e "${ORANGE}A client with the specified IPv6 was already created, please choose another IPv6.${NC}"
-			echo ""
-		fi
-	done
+			if [[ ${IPV6_EXISTS} != 0 ]]; then
+				echo ""
+				echo -e "${ORANGE}A client with the specified IPv6 was already created, please choose another IPv6.${NC}"
+				echo ""
+			fi
+		done
+	else
+		CLIENT_WG_IPV6=""
+	fi
 
 	# Generate key pair for the client
 	CLIENT_PRIV_KEY=$(wg genkey)
 	CLIENT_PUB_KEY=$(echo "${CLIENT_PRIV_KEY}" | wg pubkey)
 	CLIENT_PRE_SHARED_KEY=$(wg genpsk)
 
-	HOME_DIR=$(getHomeDirForClient "${CLIENT_NAME}")
+	HOME_DIR=$(getClientExportDir)
+	CLIENT_CONFIG="${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
+	if [ -L "$CLIENT_CONFIG" ]; then
+		die "Refusing to overwrite symlinked client config: ${CLIENT_CONFIG}"
+	fi
+
+	if [[ ${IPV6_SUPPORT} == "yes" ]]; then
+		CLIENT_ADDRESS_LINE="${CLIENT_WG_IPV4}/32,${CLIENT_WG_IPV6}/128"
+		SERVER_ALLOWED_IPS="${CLIENT_WG_IPV4}/32,${CLIENT_WG_IPV6}/128"
+	else
+		CLIENT_ADDRESS_LINE="${CLIENT_WG_IPV4}/32"
+		SERVER_ALLOWED_IPS="${CLIENT_WG_IPV4}/32"
+	fi
 
 	# Create client file and add the server as a peer
 	echo "[Interface]
 PrivateKey = ${CLIENT_PRIV_KEY}
-Address = ${CLIENT_WG_IPV4}/32,${CLIENT_WG_IPV6}/128
+Address = ${CLIENT_ADDRESS_LINE}
 DNS = ${CLIENT_DNS_1},${CLIENT_DNS_2}
 
 # Uncomment the next line to set a custom MTU
@@ -438,26 +621,26 @@ DNS = ${CLIENT_DNS_1},${CLIENT_DNS_2}
 PublicKey = ${SERVER_PUB_KEY}
 PresharedKey = ${CLIENT_PRE_SHARED_KEY}
 Endpoint = ${ENDPOINT}
-AllowedIPs = ${ALLOWED_IPS}" >"${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
-	chmod 600 "${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
+AllowedIPs = ${ALLOWED_IPS}" >"${CLIENT_CONFIG}"
+	chmod 600 "${CLIENT_CONFIG}"
 
 	# Add the client as a peer to the server
 	echo -e "\n### Client ${CLIENT_NAME}
 [Peer]
 PublicKey = ${CLIENT_PUB_KEY}
 PresharedKey = ${CLIENT_PRE_SHARED_KEY}
-AllowedIPs = ${CLIENT_WG_IPV4}/32,${CLIENT_WG_IPV6}/128" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
+AllowedIPs = ${SERVER_ALLOWED_IPS}" >>"/etc/wireguard/${SERVER_WG_NIC}.conf"
 
 	wg syncconf "${SERVER_WG_NIC}" <(wg-quick strip "${SERVER_WG_NIC}")
 
 	# Generate QR code if qrencode is installed
 	if command -v qrencode &>/dev/null; then
 		echo -e "${GREEN}\nHere is your client config file as a QR Code:\n${NC}"
-		qrencode -t ansiutf8 -l L <"${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
+		qrencode -t ansiutf8 -l L <"${CLIENT_CONFIG}"
 		echo ""
 	fi
 
-	echo -e "${GREEN}Your client config file is in ${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf${NC}"
+	echo -e "${GREEN}Your client config file is in ${CLIENT_CONFIG}${NC}"
 }
 
 function listClients() {
@@ -492,16 +675,35 @@ function revokeClient() {
 
 	# match the selected number to a client name
 	CLIENT_NAME=$(grep -E "^### Client" "/etc/wireguard/${SERVER_WG_NIC}.conf" | cut -d ' ' -f 3 | sed -n "${CLIENT_NUMBER}"p)
+	CLIENT_PUB_KEY=$(awk -F' *= *' -v marker="### Client ${CLIENT_NAME}" '
+		$0 == marker { in_client = 1; next }
+		in_client && /^\[/ && $0 != "[Peer]" { exit }
+		in_client && /^### Client / { exit }
+		in_client && /^PublicKey/ { print $2; exit }
+	' "/etc/wireguard/${SERVER_WG_NIC}.conf")
+	if [[ -z ${CLIENT_PUB_KEY} ]]; then
+		die "Could not identify the public key for ${CLIENT_NAME}; refusing unsafe revocation."
+	fi
+
+	wg set "${SERVER_WG_NIC}" peer "${CLIENT_PUB_KEY}" remove
 
 	# remove [Peer] block matching $CLIENT_NAME
 	sed -i "/^### Client ${CLIENT_NAME}\$/,/^$/d" "/etc/wireguard/${SERVER_WG_NIC}.conf"
 
-	# remove generated client file
-	HOME_DIR=$(getHomeDirForClient "${CLIENT_NAME}")
-	rm -f "${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
-
 	# restart wireguard to apply changes
 	wg syncconf "${SERVER_WG_NIC}" <(wg-quick strip "${SERVER_WG_NIC}")
+
+	if wg show "${SERVER_WG_NIC}" peers | grep -qxF "${CLIENT_PUB_KEY}"; then
+		die "Peer ${CLIENT_NAME} is still present in the live WireGuard interface."
+	fi
+	if grep -qF "PublicKey = ${CLIENT_PUB_KEY}" "/etc/wireguard/${SERVER_WG_NIC}.conf"; then
+		die "Peer ${CLIENT_NAME} is still present in the persistent WireGuard config."
+	fi
+
+	# remove generated client files after verified revocation
+	HOME_DIR=$(getClientExportDir)
+	rm -f "${HOME_DIR}/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
+	rm -f "$(getHomeDirForClient "${CLIENT_NAME}")/${SERVER_WG_NIC}-client-${CLIENT_NAME}.conf"
 }
 
 function uninstallWg() {
@@ -608,7 +810,10 @@ initialCheck
 
 # Check if WireGuard is already installed and load params
 if [[ -e /etc/wireguard/params ]]; then
-	source /etc/wireguard/params
+	loadParams
+	if [ -f "$WG_FIREWALL_HELPER_SOURCE" ]; then
+		installWireGuardFirewallHelper
+	fi
 	manageMenu
 else
 	installWireGuard

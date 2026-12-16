@@ -1,0 +1,69 @@
+# Testing
+
+## Tests Performed
+
+The following checks were performed in this workspace on 2026-12-16:
+
+```powershell
+& 'C:\Program Files\Git\bin\bash.exe' -n wireguard-install.sh
+& 'C:\Program Files\Git\bin\bash.exe' -n wg-client-manager.sh
+& 'C:\Program Files\Git\bin\bash.exe' -n wireguard-firewall.sh
+& 'C:\Program Files\Git\bin\bash.exe' -n openvpn-install.sh
+```
+
+All four Bash syntax checks completed successfully.
+
+Static inspection also verified that:
+
+- `wireguard-install.sh` no longer sources `/etc/wireguard/params`;
+- new WireGuard installs no longer write `SERVER_PRIV_KEY` to `params`;
+- `wg-client-manager.sh` no longer reads the client profile `[Peer] PublicKey`
+  as the revocation key;
+- encrypted archive creation no longer writes a plaintext tar file.
+
+## Tests Not Performed Here
+
+This workspace is not a Linux VPS and does not provide root networking,
+WireGuard kernel interfaces, OpenVPN services, iptables state, nftables,
+firewalld, or isolated client namespaces. The following tests must be run in
+staging VMs or network namespaces before production rollout:
+
+- fresh WireGuard installation;
+- existing installation migration;
+- WireGuard client creation, replacement, and revocation;
+- duplicate IPv4/IPv6 allocation prevention;
+- concurrent manager runs;
+- IPv4 internet egress;
+- IPv6 egress or intentional IPv4-only behavior;
+- DNS resolution;
+- WireGuard-to-WireGuard isolation for ICMP, TCP, UDP, and other protocols;
+- OpenVPN-to-OpenVPN isolation;
+- WireGuard-to-OpenVPN isolation in both directions;
+- VPN client ping to the server;
+- unauthorized SSH/database/Docker/monitoring access prevention;
+- private, link-local, ULA, and metadata endpoint blocking;
+- firewall rule persistence after service restart and reboot;
+- firewall cleanup on wg-quick shutdown;
+- preservation of administrator SSH access;
+- backup and restore;
+- injected failure rollback.
+
+## Suggested Staging Topology
+
+Use one disposable VPS or local Linux VM with:
+
+- one WireGuard server namespace;
+- two WireGuard client namespaces;
+- one OpenVPN client namespace when testing OpenVPN;
+- a dummy private-network service;
+- a dummy TCP and UDP listener on each client.
+
+Record packet counters before and after each test:
+
+```bash
+sudo iptables -L INPUT -n -v --line-numbers
+sudo iptables -L FORWARD -n -v --line-numbers
+sudo iptables -t nat -L POSTROUTING -n -v
+sudo ip6tables -L INPUT -n -v --line-numbers 2>/dev/null || true
+sudo ip6tables -L FORWARD -n -v --line-numbers 2>/dev/null || true
+```
