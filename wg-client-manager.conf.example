@@ -3,3 +3,6 @@ VPS_NAME=replace-with-this-server-name
 
 # Optional preset list for WireGuard and OpenVPN menus (comma-separated).
 USERNAMES=alice-laptop,bob-phone
+
+# Optional: preserve an existing customer-profile directory during migration.
+# CONFIGS_DIR=/root/wg-client-manager/configs-existing-name
