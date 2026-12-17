@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-CONFIG_FILE="${WG_CLIENT_MANAGER_CONFIG:-${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/wg-client-manager.local.conf}"
+CONFIG_FILE="${WG_CLIENT_MANAGER_CONFIG:-${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/wg-client-manager.local.conf}}"
 DEFAULT_VPS_NAME="Kansas-1"
 DEFAULT_USERNAMES="AAA,Akira,Alpha,Bismarck,Draco,Gru,Hiss,Incredible,Max,Miracle,Navi,Orion,Pie,Pig,Proteus,Shark,Teddy,Tiger,Tom,XXX"
 DEFAULT_CONFIGS_DIR="/root/wg-client-manager/configs-W-Kansas-1"
@@ -48,7 +48,6 @@ read_setting() {
 }
 
 mkdir -p "$(dirname -- "$CONFIG_FILE")"
-chmod 700 "$(dirname -- "$CONFIG_FILE")"
 
 if [[ -f "$CONFIG_FILE" ]]; then
   echo "Existing local configuration detected: $CONFIG_FILE"
