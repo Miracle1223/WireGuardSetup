@@ -800,6 +800,112 @@ function uninstallWg() {
 	fi
 }
 
+function reinstallExistingWireGuard() {
+	local conf="/etc/wireguard/$SERVER_WG_NIC.conf"
+	local ipv4_cidr ipv6_cidr="" hook_args temp_conf temp_candidate
+
+	[[ -f "$conf" ]] || die "Existing WireGuard config not found: $conf"
+	[[ -f /etc/wireguard/params ]] || die "Existing WireGuard parameters are missing."
+
+	ipv4_cidr="$(wireguardIPv4CIDR "$SERVER_WG_IPV4")"
+	if [[ $IPV6_SUPPORT == "yes" ]]; then
+		ipv6_cidr="$(wireguardIPv6CIDR "$SERVER_WG_IPV6")"
+	fi
+	hook_args="$ipv4_cidr"
+	[[ -z $ipv6_cidr ]] || hook_args="$hook_args $ipv6_cidr"
+
+	echo
+	echo "Existing WireGuard installation detected."
+	echo "Interface: $SERVER_WG_NIC"
+	echo "Port:      $SERVER_PORT"
+	echo "This operation restarts WireGuard and replaces firewall hooks."
+	echo "Existing server keys, peer entries, addresses and client profiles are preserved."
+	read -rp "Continue with in-place reinstall? [y/N] " confirm
+	[[ $confirm =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
+
+	acquireWireGuardLock
+
+	# Stop with the currently installed hooks so their normal PostDown cleanup runs.
+	if [[ $OS == "alpine" ]]; then
+		rc-service "wg-quick.$SERVER_WG_NIC" stop || die "Could not stop the existing WireGuard service."
+	else
+		systemctl stop "wg-quick@$SERVER_WG_NIC" || die "Could not stop the existing WireGuard service."
+	fi
+
+	temp_conf="$(mktemp "/etc/wireguard/.$SERVER_WG_NIC.conf.XXXXXX")"
+	temp_candidate="$(mktemp "/etc/wireguard/.$SERVER_WG_NIC.candidate.XXXXXX")"
+	cp -a "$conf" "$temp_conf"
+
+	installWireGuardFirewallHelper
+
+	# Replace only firewall-related hooks. Preserve peer sections and unrelated hooks.
+	if ! awk \
+		-v up="$WG_FIREWALL_HELPER_TARGET up $SERVER_WG_NIC $SERVER_PUB_NIC $SERVER_PORT $hook_args" \
+		-v down="$WG_FIREWALL_HELPER_TARGET down $SERVER_WG_NIC $SERVER_PUB_NIC $SERVER_PORT $hook_args" '
+		BEGIN { inserted=0 }
+		{
+			if ($0 ~ /^[[:space:]]*Post(Up|Down)[[:space:]]*=[[:space:]]*/) {
+				line=$0
+				sub(/^[[:space:]]*Post(Up|Down)[[:space:]]*=[[:space:]]*/, "", line)
+				if (line ~ /^(iptables|ip6tables)([[:space:]]|$)/ ||
+				    line ~ /^\/etc\/wireguard\/wg-firewall\.sh([[:space:]]|$)/) next
+			}
+			print
+			if (!inserted && $0 ~ /^[[:space:]]*ListenPort[[:space:]]*=/) {
+				print "PostUp = " up
+				print "PostDown = " down
+				inserted=1
+			}
+		}
+		END { if (!inserted) exit 42 }
+	' "$conf" >"$temp_candidate"; then
+		cp -a "$temp_conf" "$conf"
+		rm -f -- "$temp_conf" "$temp_candidate"
+		echo "ERROR: could not safely update firewall hooks; restored the original config." >&2
+		if [[ $OS == "alpine" ]]; then
+			rc-service "wg-quick.$SERVER_WG_NIC" start || true
+		else
+			systemctl start "wg-quick@$SERVER_WG_NIC" || true
+		fi
+		return 1
+	fi
+
+	chown root:root "$temp_candidate"
+	chmod 600 "$temp_candidate"
+	mv -f -- "$temp_candidate" "$conf"
+
+	if ! wg-quick strip "$SERVER_WG_NIC" >/dev/null; then
+		cp -a "$temp_conf" "$conf"
+		rm -f -- "$temp_conf"
+		echo "ERROR: updated WireGuard config failed validation; original config restored." >&2
+		if [[ $OS == "alpine" ]]; then
+			rc-service "wg-quick.$SERVER_WG_NIC" start || true
+		else
+			systemctl start "wg-quick@$SERVER_WG_NIC" || true
+		fi
+		return 1
+	fi
+
+	if [[ $OS == "alpine" ]]; then
+		rc-service "wg-quick.$SERVER_WG_NIC" start || die "WireGuard failed to start with the new firewall hooks. Inspect fail-closed guard rules and service logs."
+		rc-service --quiet "wg-quick.$SERVER_WG_NIC" status || die "WireGuard service is not active after reinstall."
+	else
+		systemctl start "wg-quick@$SERVER_WG_NIC" || {
+			echo "ERROR: WireGuard failed to start with the new firewall hooks." >&2
+			echo "The new config and helper were retained; inspect fail-closed firewall guards and journalctl." >&2
+			return 1
+		}
+		systemctl is-active --quiet "wg-quick@$SERVER_WG_NIC" || die "WireGuard service is not active after reinstall."
+	fi
+
+	wg show "$SERVER_WG_NIC" >/dev/null || die "WireGuard interface did not become available."
+	rm -f -- "$temp_conf"
+	echo
+	echo -e "$GREEN WireGuard and firewall implementation successfully reinstalled."
+	echo "Existing peers and server keys were preserved."
+	wg show "$SERVER_WG_NIC"
+}
+
 function manageMenu() {
 	echo "Welcome to WireGuard-install!"
 	echo "The git repository is available at: https://github.com/Miracle1223/WireGuardSetup"
@@ -807,30 +913,22 @@ function manageMenu() {
 	echo "It looks like WireGuard is already installed."
 	echo ""
 	echo "What do you want to do?"
-	echo "   1) Add a new user"
-	echo "   2) List all users"
-	echo "   3) Revoke existing user"
-	echo "   4) Uninstall WireGuard"
-	echo "   5) Exit"
-	until [[ ${MENU_OPTION:-} =~ ^[1-5]$ ]]; do
-		read -rp "Select an option [1-5]: " MENU_OPTION
+	echo "   1) Reinstall/upgrade WireGuard and firewall (preserve existing peers)"
+	echo "   2) Add a new user"
+	echo "   3) List all users"
+	echo "   4) Revoke existing user"
+	echo "   5) Uninstall WireGuard"
+	echo "   6) Exit"
+	until [[ $MENU_OPTION =~ ^[1-6]$ ]]; do
+		read -rp "Select an option [1-6]: " MENU_OPTION
 	done
-	case "${MENU_OPTION}" in
-	1)
-		newClient
-		;;
-	2)
-		listClients
-		;;
-	3)
-		revokeClient
-		;;
-	4)
-		uninstallWg
-		;;
-	5)
-		exit 0
-		;;
+	case "$MENU_OPTION" in
+	1) reinstallExistingWireGuard ;;
+	2) newClient ;;
+	3) listClients ;;
+	4) revokeClient ;;
+	5) uninstallWg ;;
+	6) exit 0 ;;
 	esac
 }
 
@@ -840,9 +938,6 @@ initialCheck
 # Check if WireGuard is already installed and load params
 if [[ -e /etc/wireguard/params ]]; then
 	loadParams
-	if [ -f "$WG_FIREWALL_HELPER_SOURCE" ]; then
-		installWireGuardFirewallHelper
-	fi
 	manageMenu
 else
 	installWireGuard
