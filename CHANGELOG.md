@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Retired legacy manager migration tools and manual migration guides; use interactive configuration and in-place reinstall.
+- Documented fresh installation, upgrades, verification and recovery.
+- Use /bin/bash for the firewall helper and correct reinstall permissions.
+- Guard against restarting legacy firewall helpers while holding their shared lock.
+
 - Scoped IPv4 WireGuard firewall cleanup to tagged helper-owned rules, preserved
   ambiguous legacy rules/chains for administrator review, and stopped flushing
   an active fail-closed guard chain during initialization.

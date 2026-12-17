@@ -1,16 +1,128 @@
 # WireGuard Setup
 
-Secure VPN setup and client management scripts for Linux VPS hosts.
+Install, upgrade and manage a multi-customer WireGuard VPN on a Linux VPS.
+OpenVPN remains available as an optional backup. VPN clients are untrusted.
 
-This repository provides:
+## 1. Install on a new VPS
 
-- `wireguard-install.sh`: installs and configures a WireGuard server.
-- `wireguard-firewall.sh`: server-side WireGuard firewall policy used by wg-quick.
-- `openvpn-install.sh`: installs and manages an OpenVPN server and certificates.
-- `wg-client-manager.sh`: manages WireGuard and OpenVPN client profiles.
+Ubuntu 22.04 and 24.04 are recommended. Connect as root using SSH or the provider console.
 
-The target deployment is a VPS used by multiple independent VPN customers or
-devices. VPN clients are treated as untrusted peers.
+```bash
+apt-get update
+apt-get install -y curl git
+git clone https://github.com/Miracle1223/WireGuardSetup.git
+cd WireGuardSetup
+bash wireguard-install.sh
+```
+
+Follow the installer prompts for the public endpoint, interface, VPN addresses,
+UDP port, DNS and client settings. Allow the selected UDP port in the provider
+firewall. Review the manager configuration when prompted. The installer creates
+the server configuration, parameters and firewall helper under /etc/wireguard.
+Installer-generated client profiles are separate from manager-generated profiles.
+
+## 2. Reinstall or upgrade an existing VPS
+
+Run as root from the existing repository checkout, outside business hours.
+Do not run another installer or client manager concurrently. Use a provider
+console or an SSH connection independent of the VPN.
+
+```bash
+cd ~/WireGuardSetup
+git status --short
+git pull --ff-only origin master
+bash wireguard-install.sh
+```
+
+If Git reports local tracked edits or divergent history, stop and review them;
+do not discard customized settings. Older inline manager settings must be
+entered into the interactive local configuration, including the existing
+profile directory.
+
+Select **1) Reinstall/upgrade WireGuard and firewall (preserve existing peers)**,
+then confirm with y. Do not choose uninstall. The installer restarts WireGuard
+and replaces its firewall hooks while retaining server keys, addresses, port,
+peer entries and existing client profile files. Existing manager settings can
+be retained unchanged. Clients disconnect briefly during the restart.
+
+If the installer reports a legacy firewall helper, exit the installer and
+close other manager sessions. From an independent SSH session or provider
+console, run (for wg0):
+
+```bash
+systemctl stop wg-quick@wg0
+bash wireguard-install.sh
+```
+
+Select option 1 again. This avoids the old helper taking the same lock as
+the installer. If stopping fails, inspect the journal before proceeding.
+
+## 3. Client manager
+
+```bash
+cd ~/WireGuardSetup
+bash wg-client-manager.sh
+```
+
+Choose option 1 for an individual WireGuard client, 2 for all missing standard
+WireGuard profiles, 3 to list profiles, 4 to revoke, 5 for an encrypted
+administrative archive, 6 for server information, or 11 to audit peers.
+Options 7–10 manage OpenVPN; option 12 exits. Bulk generation does not replace
+existing profiles. Review orphaned peers before revoking anything.
+
+### Local configuration
+
+The ignored file wg-client-manager.local.conf stores VPS_NAME, USERNAMES
+(comma-separated) and CONFIGS_DIR (the actual client profile directory).
+The shared helper runs on installation, reinstallation and manager startup.
+If the file exists, its contents are displayed: answer y to edit, or n/Enter
+to keep it unchanged. During editing, Enter retains each displayed value.
+On a new VPS the helper presents defaults and asks for confirmation before saving.
+Use the actual existing CONFIGS_DIR when upgrading; changing it does not move
+old profiles. The example file documents the format. WG_CLIENT_MANAGER_CONFIG
+can select a different local configuration path.
+
+## 4. Verify
+
+```bash
+systemctl status wg-quick@wg0 --no-pager -l
+wg show wg0
+iptables -S FORWARD
+iptables -t nat -S POSTROUTING
+```
+
+Confirm the service is active, expected peers remain, and a real client can
+handshake and access the internet. Test client isolation and blocked private
+destinations from separate clients. IPv4-only profiles do not prevent native
+IPv6 traffic from bypassing the VPN.
+
+## 5. Troubleshooting
+
+```bash
+journalctl -u wg-quick@wg0 -n 40 --no-pager -l
+ls -ld /etc/wireguard
+ls -l /etc/wireguard/wg-firewall.sh
+bash -n /etc/wireguard/wg-firewall.sh
+```
+
+The directory and executable helper should be mode 700; wg0.conf and params
+should be mode 600. For the known bad-interpreter error on an older installed
+helper, verify Bash works and correct the interpreter:
+
+```bash
+/bin/bash -c 'echo Bash OK'
+chmod 700 /etc/wireguard /etc/wireguard/wg-firewall.sh
+chmod 600 /etc/wireguard/wg0.conf /etc/wireguard/params
+sed -i '1c\#!/bin/bash' /etc/wireguard/wg-firewall.sh
+systemctl start wg-quick@wg0
+```
+
+If SSH disconnects, reconnect independently or use the provider console.
+Inspect the installer process and locks with ps and lslocks. Terminate only
+the identified abandoned installer if necessary; do not delete active lock
+files or flush iptables. Check service state and logs before retrying.
+If startup fails, retain the fail-closed firewall guards and investigate the
+journal. Do not remove firewall hooks to make the service start.
 
 ## Security Model
 
@@ -35,82 +147,6 @@ OpenVPN client-to-client mode is unsupported in this hardened multi-customer
 profile. Use separate trusted infrastructure when clients are intended to reach
 each other.
 
-## Ubuntu VPS Setup
-
-Ubuntu 22.04 and 24.04 are recommended.
-
-```bash
-ssh root@YOUR_VPS_IP
-apt-get update
-apt-get install -y curl git
-git clone https://github.com/Miracle1223/WireGuardSetup.git
-cd WireGuardSetup
-chmod 700 wireguard-install.sh wireguard-firewall.sh openvpn-install.sh wg-client-manager.sh
-```
-
-Install WireGuard:
-
-```bash
-sudo ./wireguard-install.sh
-```
-
-The installer writes:
-
-- `/etc/wireguard/wg0.conf`
-- `/etc/wireguard/params`
-- `/etc/wireguard/wg-firewall.sh`
-- `/root/wireguard-clients/*.conf`
-
-New installs no longer duplicate the server private key in
-`/etc/wireguard/params`.
-
-IPv4-only WireGuard profiles route IPv4 only. They do not prevent a client
-device with native IPv6 from using its non-VPN IPv6 path; disable IPv6 on that
-client or use a tested dual-stack profile when IPv6 privacy is required.
-
-## Client Manager
-
-Per-server manager values are stored in the ignored local file
-`wg-client-manager.local.conf`. The shared interactive setup helper,
-`wg-client-manager-configure.sh`, is called during a fresh WireGuard install,
-an in-place reinstall, and whenever the manager starts.
-
-It reviews `VPS_NAME`, `USERNAMES`, and `CONFIGS_DIR` one at a time. Press
-Enter to preserve the displayed value, or type a replacement. If no local
-file exists, it presents these defaults:
-
-```ini
-VPS_NAME=Kansas-1
-USERNAMES=AAA,Akira,Alpha,Bismarck,Draco,Gru,Hiss,Incredible,Max,Miracle,Navi,Orion,Pie,Pig,Proteus,Shark,Teddy,Tiger,Tom,XXX
-CONFIGS_DIR=/root/wg-client-manager/configs-W-Kansas-1
-```
-
-The helper writes the file with root-only permissions. `git pull` does not
-overwrite it because `wg-client-manager.local.conf` is ignored by Git.
-Alternatively, set `WG_CLIENT_MANAGER_CONFIG` to a separate config path.
-
-Then run:
-
-```bash
-sudo ./wg-client-manager.sh
-```
-
-WireGuard profiles are stored in:
-
-```text
-/root/wg-client-manager/configs-<VPS_NAME>/
-```
-
-When adding a WireGuard profile, choose either a preset username or enter a
-new client name. Manually entered names must be 1-32 characters containing
-only letters, numbers, dashes, or underscores. OpenVPN add/revoke continues to
-use the configured preset list.
-
-The manager now derives the client public key from the profile private key for
-revocation, removes peers from live and persistent state, and verifies removal
-before deleting the profile. The audit option lists unknown or orphaned peers
-without removing them.
-
 ## Firewall Exceptions
 
 Create `/etc/wireguard/wg-firewall.env` only when VPN clients need explicit
@@ -134,9 +170,18 @@ the tar archive directly into GPG and enforces a minimum 12-character password.
 Do not share bulk archives with customers; export and deliver one profile per
 customer/device.
 
-## Documentation
+## Development and security
 
-- `SECURITY.md`: security policy and operational expectations.
-- `docs/SECURITY-REMEDIATION.md`: finding-by-finding remediation record.
-- `docs/MIGRATION.md`: upgrade, dry-run, rollback, and verification process.
-- `docs/TESTING.md`: tests run and tests that require isolated Linux VMs.
+- SECURITY.md: security policy.
+- CHANGELOG.md: change history.
+- docs/SECURITY-REMEDIATION.md: audit history.
+- docs/TESTING.md: staging and regression tests.
+
+Run syntax checks and the firewall regression suite on an isolated test VPS:
+
+```bash
+for script in wireguard-install.sh wireguard-firewall.sh wg-client-manager.sh wg-client-manager-configure.sh openvpn-install.sh; do
+  bash -n "$script" || exit 1
+done
+bash tests/test-wireguard-firewall.sh
+```
