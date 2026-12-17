@@ -191,7 +191,10 @@ valid_endpoint_host() {
 acquire_lock() {
   require_command flock || return 1
   exec 200>"$LOCK_FILE"
-  flock -x 200
+  if ! flock -x -w 15 200; then
+    echo "ERROR: timed out waiting 15 seconds for WireGuard configuration lock: $LOCK_FILE" >&2
+    return 1
+  fi
 }
 
 refuse_symlink() {
