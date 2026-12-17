@@ -44,7 +44,7 @@ read_setting() {
     echo "Default value: $default"
   fi
   read -r -e -i "${existing:-$default}" -p "New value (Enter to preserve/displayed value): " value
-  printf '%s' "${value:-${existing:-$default}}"
+  SETTING_RESULT="${value:-${existing:-$default}}"
 }
 
 mkdir -p "$(dirname -- "$CONFIG_FILE")"
@@ -64,9 +64,12 @@ else
   old_dir=""
 fi
 
-VPS_NAME="$(read_setting VPS_NAME "$DEFAULT_VPS_NAME" "$old_vps")"
-USERNAMES="$(read_setting USERNAMES "$DEFAULT_USERNAMES" "$old_users")"
-CONFIGS_DIR="$(read_setting CONFIGS_DIR "$DEFAULT_CONFIGS_DIR" "$old_dir")"
+read_setting VPS_NAME "$DEFAULT_VPS_NAME" "$old_vps"
+VPS_NAME="$SETTING_RESULT"
+read_setting USERNAMES "$DEFAULT_USERNAMES" "$old_users"
+USERNAMES="$SETTING_RESULT"
+read_setting CONFIGS_DIR "$DEFAULT_CONFIGS_DIR" "$old_dir"
+CONFIGS_DIR="$SETTING_RESULT"
 
 if [[ ! "$VPS_NAME" =~ ^[A-Za-z0-9_-]+$ ]]; then
   echo "ERROR: VPS_NAME must contain only letters, numbers, dash, or underscore." >&2
