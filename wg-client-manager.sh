@@ -26,6 +26,20 @@ umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
+MANAGER_CONFIG="${WG_CLIENT_MANAGER_CONFIG:-${SCRIPT_DIR}/wg-client-manager.local.conf}"
+CONFIG_SETUP="${SCRIPT_DIR}/wg-client-manager-configure.sh"
+if [[ $(id -u) -ne 0 ]]; then
+  echo "ERROR: Run as root (sudo ./wg-client-manager.sh)" >&2
+  exit 1
+fi
+if [[ ! -f "$CONFIG_SETUP" ]]; then
+  echo "ERROR: manager config setup helper is missing: $CONFIG_SETUP" >&2
+  exit 1
+fi
+if [[ "${WG_MANAGER_CONFIG_REVIEWED:-0}" != "1" ]]; then
+  bash "$CONFIG_SETUP" "$MANAGER_CONFIG" || exit 1
+fi
+
 # ======================== CONFIGURATION ========================
 # Values that differ per VPS live in wg-client-manager.local.conf.
 VPS_NAME=""
@@ -58,7 +72,6 @@ USERNAMES=(
 )
 # ===============================================================
 
-MANAGER_CONFIG="${WG_CLIENT_MANAGER_CONFIG:-${SCRIPT_DIR}/wg-client-manager.local.conf}"
 if [ -L "$MANAGER_CONFIG" ]; then
   echo "ERROR: refusing to read symlinked manager config: ${MANAGER_CONFIG}" >&2
   exit 1
@@ -241,7 +254,7 @@ ensure_wireguard() {
       return 1
     fi
     chmod 700 "$installer"
-    if ! bash "$installer"; then
+    if ! WG_MANAGER_CONFIG_REVIEWED=1 bash "$installer"; then
       echo "ERROR: WireGuard installer failed." >&2
       return 1
     fi
