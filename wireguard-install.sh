@@ -72,18 +72,29 @@ function validPort() {
 
 function acquireWireGuardLock() {
 	local suffix="${SERVER_WG_NIC//[^A-Za-z0-9]/_}"
+	# Shared configuration lock: also used by wg-client-manager.sh.
+	# Firewall hooks use a separate lock so PostUp/PostDown never deadlock
+	# against an installer operation that is restarting wg-quick.
 	LOCK_FILE="/run/wireguard-${suffix}.lock"
 	if command -v flock >/dev/null 2>&1; then
 		exec 201>"$LOCK_FILE"
-		flock -x 201
+		if ! flock -x -w 15 201; then
+			echo "ERROR: timed out waiting 15 seconds for WireGuard configuration lock: $LOCK_FILE" >&2
+			return 1
+		fi
 		return 0
 	fi
 
-	local lock_dir="${LOCK_FILE}.d"
-	until mkdir "$lock_dir" 2>/dev/null; do
+	local lock_dir="${LOCK_FILE}.d" attempt
+	for ((attempt = 0; attempt < 15; attempt++)); do
+		if mkdir "$lock_dir" 2>/dev/null; then
+			trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+			return 0
+		fi
 		sleep 1
 	done
-	trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+	echo "ERROR: timed out waiting 15 seconds for WireGuard configuration lock: $lock_dir" >&2
+	return 1
 }
 
 function validEndpointHost() {
