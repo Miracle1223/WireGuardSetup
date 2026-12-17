@@ -100,21 +100,32 @@ set_chain_names() {
 	CHAIN6_FORWARD="WG6F_${suffix}"
 	CHAIN6_INPUT="WG6I_${suffix}"
 	CHAIN6_GUARD="WGG6_${suffix}"
-	LOCK_FILE="/run/wireguard-${suffix}.lock"
+	# Firewall lifecycle lock is deliberately separate from the shared
+	# installer/manager configuration lock. wg-quick invokes this helper
+	# during PostUp/PostDown while the installer may hold its own lock.
+	LOCK_FILE="/run/wireguard-firewall-${suffix}.lock"
 }
 
 acquire_lock() {
 	if have_cmd flock; then
 		exec 201>"$LOCK_FILE"
-		flock -x 201
+		if ! flock -x -w 15 201; then
+			log "timed out waiting 15 seconds for firewall lock: $LOCK_FILE"
+			return 1
+		fi
 		return 0
 	fi
 
-	local lock_dir="${LOCK_FILE}.d"
-	until mkdir "$lock_dir" 2>/dev/null; do
+	local lock_dir="${LOCK_FILE}.d" attempt
+	for ((attempt = 0; attempt < 15; attempt++)); do
+		if mkdir "$lock_dir" 2>/dev/null; then
+			trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+			return 0
+		fi
 		sleep 1
 	done
-	trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+	log "timed out waiting 15 seconds for firewall lock: $lock_dir"
+	return 1
 }
 
 load_policy_file() {
