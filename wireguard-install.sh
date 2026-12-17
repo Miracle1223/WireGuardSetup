@@ -847,6 +847,16 @@ function reinstallExistingWireGuard() {
 	read -rp "Continue with in-place reinstall? [y/N] " confirm
 	[[ $confirm =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
 
+	# Correct permissions before invoking any existing hooks.
+	chmod 700 /etc/wireguard
+	chmod 600 "$conf" /etc/wireguard/params
+	# Older helpers may share the configuration lock. Require an explicit
+	# stop outside this lock before upgrading those installations.
+	if ip link show dev "$SERVER_WG_NIC" >/dev/null 2>&1 &&
+	   grep -Eq '^[[:space:]]*PostDown[[:space:]]*=.*wg-firewall[.]sh' "$conf" &&
+	   ! grep -Fq '/run/wireguard-firewall-' "$WG_FIREWALL_HELPER_TARGET"; then
+		die "Legacy firewall helper detected. Stop WireGuard outside the installer, then rerun option 1 (see README)."
+	fi
 	acquireWireGuardLock
 
 	# Stop with the currently installed hooks so their normal PostDown cleanup runs.
