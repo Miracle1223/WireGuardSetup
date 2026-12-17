@@ -29,6 +29,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # ======================== CONFIGURATION ========================
 # Values that differ per VPS live in wg-client-manager.local.conf.
 VPS_NAME=""
+CONFIGS_DIR_OVERRIDE=""
 SELECTED_CLIENT_NAME=""
 
 # Default preset list; override it in the local config as a comma-separated
@@ -90,6 +91,9 @@ if [ -f "$MANAGER_CONFIG" ]; then
         fi
         IFS=',' read -r -a USERNAMES <<< "$value"
         ;;
+      CONFIGS_DIR)
+        CONFIGS_DIR_OVERRIDE="$value"
+        ;;
       *)
         echo "ERROR: unsupported setting '${key}' in ${MANAGER_CONFIG}." >&2
         exit 1
@@ -107,7 +111,19 @@ fi
 # ---- Derived / overridable ----
 WG_IFACE="${WG_IFACE:-wg0}"
 WG_CONF="/etc/wireguard/${WG_IFACE}.conf"
-CONFIGS_DIR="/root/wg-client-manager/configs-${VPS_NAME}"
+CONFIGS_DIR="${CONFIGS_DIR_OVERRIDE:-/root/wg-client-manager/configs-${VPS_NAME}}"
+case "$CONFIGS_DIR" in
+  /root/wg-client-manager/configs-*) ;;
+  *)
+    echo "ERROR: CONFIGS_DIR must be a direct configs-* directory under /root/wg-client-manager." >&2
+    exit 1
+    ;;
+esac
+CONFIGS_DIR_SUFFIX="${CONFIGS_DIR#/root/wg-client-manager/configs-}"
+if [[ -z "$CONFIGS_DIR_SUFFIX" || "$CONFIGS_DIR_SUFFIX" == */* || "$CONFIGS_DIR_SUFFIX" == *..* ]]; then
+  echo "ERROR: CONFIGS_DIR must identify one direct configs-* directory." >&2
+  exit 1
+fi
 OPENVPN_INSTALLER="${SCRIPT_DIR}/openvpn-install.sh"
 LOCK_FILE="/run/wireguard-${WG_IFACE}.lock"
 
@@ -612,8 +628,13 @@ add_client_config() {
   echo
   echo "=== Add a client config on ${VPS_NAME} ==="
 
-  select_wireguard_client_name || return
-  local username="$SELECTED_CLIENT_NAME"
+  local username="${1:-}"
+  if [[ -z "$username" ]]; then
+    select_wireguard_client_name || return
+    username="$SELECTED_CLIENT_NAME"
+  else
+    SELECTED_CLIENT_NAME="$username"
+  fi
 
   local out_file="${CONFIGS_DIR}/${username}-${VPS_NAME}.conf"
   acquire_lock || return 1
@@ -727,26 +748,62 @@ add_client_config() {
   fi
 }
 
+add_all_standard_wireguard_configs() {
+  ensure_wireguard || return
+  echo
+  echo "=== Create all missing standard WireGuard configs on ${VPS_NAME} ==="
+  echo "Existing config files and existing peer entries will be skipped."
+  read -rp "Continue? [y/N] " confirm
+  [[ "$confirm" =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
+
+  local username out_file marker created=0 skipped=0 failed=0
+  for username in "${USERNAMES[@]}"; do
+    out_file="${CONFIGS_DIR}/${username}-${VPS_NAME}.conf"
+    marker="# WG-CLIENT ${username}-${VPS_NAME}"
+    if [ -e "$out_file" ] || [ -L "$out_file" ]; then
+      echo "SKIP: ${username} (config already exists)"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    if grep -Fqx -- "$marker" "$WG_CONF"; then
+      echo "SKIP: ${username} (peer already exists; profile needs manual audit)"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    if add_client_config "$username"; then
+      created=$((created + 1))
+    else
+      echo "FAIL: ${username}"
+      failed=$((failed + 1))
+    fi
+  done
+  echo
+  echo "Bulk WireGuard result: created=${created}, skipped=${skipped}, failed=${failed}"
+  [[ $failed -eq 0 ]]
+}
+
 add_openvpn_client_config() {
   ensure_openvpn || return
 
   echo
   echo "=== Add an OpenVPN client config on ${VPS_NAME} ==="
-  echo "Pick a username from the list:"
 
-  PS3="Enter number (or 0 to cancel): "
-  local username
-  select username in "${USERNAMES[@]}"; do
-    if [ -z "$username" ]; then
-      if [ "${REPLY:-}" = "0" ] || [ "${REPLY:-}" = "q" ]; then
-        echo "Cancelled."
-        return
+  local username="${1:-}"
+  if [[ -z "$username" ]]; then
+    echo "Pick a username from the list:"
+    PS3="Enter number (or 0 to cancel): "
+    select username in "${USERNAMES[@]}"; do
+      if [ -z "$username" ]; then
+        if [ "${REPLY:-}" = "0" ] || [ "${REPLY:-}" = "q" ]; then
+          echo "Cancelled."
+          return
+        fi
+        echo "Invalid choice, try again."
+        continue
       fi
-      echo "Invalid choice, try again."
-      continue
-    fi
-    break
-  done
+      break
+    done
+  fi
 
   local out_file="${CONFIGS_DIR}/${username}-${VPS_NAME}.ovpn"
   refuse_symlink "$out_file" || return 1
@@ -770,6 +827,39 @@ add_openvpn_client_config() {
   fi
   atomic_install_file "$temp_out" "$out_file" || return 1
   echo "Created: ${out_file}"
+}
+
+add_all_standard_openvpn_configs() {
+  ensure_openvpn || return
+  echo
+  echo "=== Create all missing standard OpenVPN configs on ${VPS_NAME} ==="
+  echo "Existing profile files will be skipped."
+  read -rp "Continue? [y/N] " confirm
+  [[ "$confirm" =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
+
+  local username out_file temp_out created=0 skipped=0 failed=0
+  for username in "${USERNAMES[@]}"; do
+    out_file="${CONFIGS_DIR}/${username}-${VPS_NAME}.ovpn"
+    if [ -e "$out_file" ] || [ -L "$out_file" ]; then
+      echo "SKIP: ${username} (config already exists)"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    temp_out="$(mktemp "${CONFIGS_DIR}/.openvpn.XXXXXX")"
+    if ! bash "$OPENVPN_INSTALLER" client add "$username" --output "$temp_out" ||
+       [ ! -s "$temp_out" ] ||
+       ! atomic_install_file "$temp_out" "$out_file"; then
+      rm -f -- "$temp_out"
+      echo "FAIL: ${username}"
+      failed=$((failed + 1))
+      continue
+    fi
+    echo "Created: $out_file"
+    created=$((created + 1))
+  done
+  echo
+  echo "Bulk OpenVPN result: created=${created}, skipped=${skipped}, failed=${failed}"
+  [[ $failed -eq 0 ]]
 }
 
 list_openvpn_clients() {
@@ -1006,28 +1096,32 @@ main() {
     echo "  VPS: ${VPS_NAME}    Interface: ${WG_IFACE}"
     echo "================================================"
     echo "  1) Add a WireGuard client config"
-    echo "  2) List WireGuard configs"
-    echo "  3) Revoke a WireGuard client"
-    echo "  4) Package configs into an encrypted GPG archive"
-    echo "  5) Show WireGuard server info"
-    echo "  6) Add an OpenVPN client config"
-    echo "  7) List OpenVPN clients"
-    echo "  8) Revoke an OpenVPN client"
-    echo "  9) Audit WireGuard peers"
-    echo "  10) Quit"
+    echo "  2) Create ALL missing standard WireGuard configs"
+    echo "  3) List WireGuard configs"
+    echo "  4) Revoke a WireGuard client"
+    echo "  5) Package configs into an encrypted GPG archive"
+    echo "  6) Show WireGuard server info"
+    echo "  7) Add an OpenVPN client config"
+    echo "  8) Create ALL missing standard OpenVPN configs"
+    echo "  9) List OpenVPN clients"
+    echo "  10) Revoke an OpenVPN client"
+    echo "  11) Audit WireGuard peers"
+    echo "  12) Quit"
     echo "================================================"
     read -rp "Choice: " choice
     case "$choice" in
       1) add_client_config ;;
-      2) list_existing_configs ;;
-      3) remove_client_config ;;
-      4) package_configs ;;
-      5) show_server_info ;;
-      6) add_openvpn_client_config ;;
-      7) list_openvpn_clients ;;
-      8) remove_openvpn_client_config ;;
-      9) audit_wireguard_peers ;;
-      10) echo "Bye."; exit 0 ;;
+      2) add_all_standard_wireguard_configs ;;
+      3) list_existing_configs ;;
+      4) remove_client_config ;;
+      5) package_configs ;;
+      6) show_server_info ;;
+      7) add_openvpn_client_config ;;
+      8) add_all_standard_openvpn_configs ;;
+      9) list_openvpn_clients ;;
+      10) remove_openvpn_client_config ;;
+      11) audit_wireguard_peers ;;
+      12) echo "Bye."; exit 0 ;;
       *) echo "Invalid choice." ;;
     esac
   done
