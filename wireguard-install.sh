@@ -134,6 +134,17 @@ function installWireGuardFirewallHelper() {
 	install -m 700 -o root -g root "$WG_FIREWALL_HELPER_SOURCE" "$WG_FIREWALL_HELPER_TARGET"
 }
 
+function ensureClientManagerConfig() {
+	if [[ "${WG_MANAGER_CONFIG_REVIEWED:-0}" == "1" ]]; then
+		return 0
+	fi
+	local config_helper="${SCRIPT_DIR}/wg-client-manager-configure.sh"
+	if [[ ! -f "$config_helper" ]]; then
+		die "Missing $config_helper; cannot initialize the client-manager local configuration."
+	fi
+	bash "$config_helper" "${WG_CLIENT_MANAGER_CONFIG:-${SCRIPT_DIR}/wg-client-manager.local.conf}"
+}
+
 function writeParams() {
 	{
 		printf 'SERVER_PUB_IP=%s\n' "$SERVER_PUB_IP"
@@ -521,6 +532,8 @@ net.ipv6.conf.all.forwarding = 1" >/etc/sysctl.d/wg.conf
 		fi
 		echo -e "${ORANGE}If you don't have internet connectivity from your client, try to reboot the server.${NC}"
 	fi
+
+	ensureClientManagerConfig
 }
 
 function newClient() {
@@ -900,6 +913,7 @@ function reinstallExistingWireGuard() {
 
 	wg show "$SERVER_WG_NIC" >/dev/null || die "WireGuard interface did not become available."
 	rm -f -- "$temp_conf"
+	ensureClientManagerConfig
 	echo
 	echo -e "$GREEN WireGuard and firewall implementation successfully reinstalled."
 	echo "Existing peers and server keys were preserved."
