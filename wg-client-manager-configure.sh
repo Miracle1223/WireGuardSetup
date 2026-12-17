@@ -51,6 +51,19 @@ mkdir -p "$(dirname -- "$CONFIG_FILE")"
 
 if [[ -f "$CONFIG_FILE" ]]; then
   echo "Existing local configuration detected: $CONFIG_FILE"
+  echo
+  echo "Current configuration:"
+  echo "----------------------"
+  cat -- "$CONFIG_FILE"
+  echo "----------------------"
+  echo
+  read -r -p "Do you want to update this configuration? [y/N] " update_existing
+  if [[ ! "$update_existing" =~ ^[Yy]$ ]]; then
+    echo "Keeping the existing configuration unchanged."
+    exit 0
+  fi
+
+  echo
   echo "Review each setting. Press Enter to preserve its current value."
   old_vps="$(current_value VPS_NAME "$CONFIG_FILE")" || { echo "ERROR: duplicate VPS_NAME entries." >&2; exit 1; }
   old_users="$(current_value USERNAMES "$CONFIG_FILE")" || { echo "ERROR: duplicate USERNAMES entries." >&2; exit 1; }
