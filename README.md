@@ -70,16 +70,23 @@ client or use a tested dual-stack profile when IPv6 privacy is required.
 
 ## Client Manager
 
-Set per-server manager values in an ignored local config file instead of
-editing `wg-client-manager.sh`:
+Per-server manager values are stored in the ignored local file
+`wg-client-manager.local.conf`. The shared interactive setup helper,
+`wg-client-manager-configure.sh`, is called during a fresh WireGuard install,
+an in-place reinstall, and whenever the manager starts.
 
-```bash
-cp wg-client-manager.conf.example wg-client-manager.local.conf
+It reviews `VPS_NAME`, `USERNAMES`, and `CONFIGS_DIR` one at a time. Press
+Enter to preserve the displayed value, or type a replacement. If no local
+file exists, it presents these defaults:
+
+```ini
+VPS_NAME=Kansas-1
+USERNAMES=AAA,Akira,Alpha,Bismarck,Draco,Gru,Hiss,Incredible,Max,Miracle,Navi,Orion,Pie,Pig,Proteus,Shark,Teddy,Tiger,Tom,XXX
+CONFIGS_DIR=/root/wg-client-manager/configs-W-Kansas-1
 ```
 
-Edit `VPS_NAME` for this VPS and, optionally, set `USERNAMES` to a
-comma-separated preset list. `wg-client-manager.local.conf` is ignored by Git,
-so `git pull` updates the scripts without overwriting your VPS-specific values.
+The helper writes the file with root-only permissions. `git pull` does not
+overwrite it because `wg-client-manager.local.conf` is ignored by Git.
 Alternatively, set `WG_CLIENT_MANAGER_CONFIG` to a separate config path.
 
 Then run:
