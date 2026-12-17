@@ -640,7 +640,9 @@ add_client_config() {
   acquire_lock || return 1
   refuse_symlink "$out_file" || return 1
 
-  if [ ! -f "$out_file" ] && grep -Fqx -- "# WG-CLIENT ${username}-${VPS_NAME}" "$WG_CONF"; then
+  if [ ! -f "$out_file" ] &&
+     { grep -Fqx -- "# WG-CLIENT ${username}-${VPS_NAME}" "$WG_CONF" ||
+       grep -Fqx -- "### Client ${username}-${VPS_NAME}" "$WG_CONF"; }; then
     echo "ERROR: a WireGuard peer named ${username}-${VPS_NAME} already exists in ${WG_CONF}." >&2
     echo "Audit the existing peer or choose a different client name." >&2
     return 1
@@ -681,7 +683,7 @@ add_client_config() {
 
   if [ -z "$subnet" ] || [ -z "$server_pubkey" ] || [ -z "$listen_port" ] || [ -z "$server_ip" ]; then
     echo "ERROR: could not read server config. Run 'Show server info' to debug." >&2
-    exit 1
+    return 1
   fi
 
   local client_ip
@@ -765,7 +767,8 @@ add_all_standard_wireguard_configs() {
       skipped=$((skipped + 1))
       continue
     fi
-    if grep -Fqx -- "$marker" "$WG_CONF"; then
+    if grep -Fqx -- "$marker" "$WG_CONF" ||
+       grep -Fqx -- "### Client ${username}-${VPS_NAME}" "$WG_CONF"; then
       echo "SKIP: ${username} (peer already exists; profile needs manual audit)"
       skipped=$((skipped + 1))
       continue
