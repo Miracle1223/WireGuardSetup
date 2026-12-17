@@ -1,7 +1,5 @@
-# Copy this file to wg-client-manager.local.conf on each VPS.
-VPS_NAME=replace-with-this-server-name
-
-# Optional preset list for WireGuard and OpenVPN menus (comma-separated).
-USERNAMES=alice-laptop,bob-phone
-# Optional: preserve/use an existing customer profile directory.
-# CONFIGS_DIR=/root/wg-client-manager/configs-your-existing-folder
+# Local per-VPS manager configuration.
+# The interactive setup helper reviews each value before creating/updating this file.
+VPS_NAME=Kansas-1
+USERNAMES=AAA,Akira,Alpha,Bismarck,Draco,Gru,Hiss,Incredible,Max,Miracle,Navi,Orion,Pie,Pig,Proteus,Shark,Teddy,Tiger,Tom,XXX
+CONFIGS_DIR=/root/wg-client-manager/configs-W-Kansas-1
