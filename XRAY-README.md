@@ -40,7 +40,7 @@ uninstall automation are deliberately not included in this initial version.
 sudo bash vpn-manager.sh
 ```
 
-Options 12–19 add, list, revoke, export a client link, inspect service status, refresh aliases, install Xray, or generate all
+Options 12–19 add, list, revoke, export a client link, inspect service status, refresh aliases and filenames, install Xray, or generate all
 missing usernames from the existing `wg-client-manager.local.conf`. Bulk generation
 reads the USERNAMES field without executing the file and doesn't replace existing
 users. Add/revoke/bulk validate the proposed Xray configuration and restart only
@@ -49,19 +49,21 @@ configuration is restored and another restart is attempted.
 
 The Xray connection alias is now `username-servername`, using the existing
 `VPS_NAME` (for example `miracle-Kansas-1`). On an already-installed server,
-option 18 re-exports every existing profile with the corrected alias; it
-preserves UUIDs, server keys, original filenames, and the running service.
+option 18 re-exports every existing profile with the corrected alias and
+filename (`username-servername.txt`); it preserves UUIDs, server keys and the
+running service. Matching legacy filenames are removed only after the new
+profile is written successfully. A conflicting unrelated file is not overwritten.
 Users must reimport the refreshed URI (or rename their existing profile
 locally). If no shared manager config exists and the server has no saved name,
 the Xray helper prompts for it. Standalone manager remains available as
 `sudo bash xray-client-manager.sh`.
 
 Profiles are private VLESS URIs saved separately in
-`/root/xray-client-manager/<name>.txt`. Import the URI into an up-to-date
+`/root/xray-client-manager/<username>-<servername>.txt`. Import the URI into an up-to-date
 REALITY-compatible client; use its system-wide TUN mode if required. Never
 commit client links, server keys or generated configuration. Share individual
 links through a secure channel. Revoking a profile removes its UUID and the
-locally exported link; clients cannot reconnect using it.
+matching locally exported links (including legacy filenames); clients cannot reconnect using them.
 
 ## Security and operations
 
