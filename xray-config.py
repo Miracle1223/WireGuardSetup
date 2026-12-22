@@ -10,7 +10,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, urlsplit, parse_qs
 import uuid
 
 STATE = Path("/etc/xray-backup")
@@ -228,6 +228,26 @@ def main(args):
     if cmd == "list":
         for item in clients:
             print(item["email"])
+        return
+    if cmd == "purge-all":
+        files = []
+        for path in PROFILES.glob("*.txt"):
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Unsafe profile path: {path}")
+            uri = urlsplit(path.read_text().strip())
+            if uri.scheme == "vless" and parse_qs(uri.query).get("pbk") == [meta["public_key"]]:
+                files.append(path)
+        print(f"Xray clients: {len(clients)}; matching saved profiles: {len(files)}.")
+        print("All Xray clients will be revoked and disconnected; backups and other protocols remain unchanged.")
+        if input("Type REMOVE ALL XRAY to continue: ") != "REMOVE ALL XRAY":
+            print("Cancelled.")
+            return
+        old = json.loads(json.dumps(cfg))
+        clients.clear()
+        live_update(old, cfg)
+        for path in files:
+            path.unlink()
+        print(f"All Xray clients revoked; deleted {len(files)} matching profile(s).")
         return
     if cmd == "export-all":
         ensure_server_name(meta)

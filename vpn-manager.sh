@@ -801,7 +801,9 @@ add_all_standard_wireguard_configs() {
   [[ $failed -eq 0 ]]
 }
 
-add_openvpn_client_config() {
+add_openvpn_client_config() (
+  exec 199>/run/lock/vpn-manager-openvpn.lock
+  flock -x -w 15 199 || return 1
   ensure_openvpn || return
 
   echo
@@ -846,7 +848,7 @@ add_openvpn_client_config() {
   fi
   atomic_install_file "$temp_out" "$out_file" || return 1
   echo "Created: ${out_file}"
-}
+)
 
 add_all_standard_openvpn_configs() {
   ensure_openvpn || return
@@ -945,7 +947,9 @@ remove_client_config() {
   echo "  Deleted: ${choice}"
 }
 
-remove_openvpn_client_config() {
+remove_openvpn_client_config() (
+  exec 199>/run/lock/vpn-manager-openvpn.lock
+  flock -x -w 15 199 || return 1
   if [ ! -f /etc/openvpn/server/server.conf ]; then
     echo "OpenVPN is not installed."
     return
@@ -984,7 +988,7 @@ remove_openvpn_client_config() {
     echo "ERROR: Failed to revoke OpenVPN client ${username}." >&2
     return 1
   fi
-}
+)
 
 audit_wireguard_peers() {
   ensure_wireguard || return
@@ -1141,7 +1145,10 @@ main() {
     echo "  18) Refresh ALL Xray profile aliases"
     echo "  19) Install Xray backup"
     echo "  20) Change WireGuard server port and update client profiles"
-    echo "  21) Quit"
+    echo "  21) Remove ALL WireGuard clients and profiles"
+    echo "  22) Remove ALL OpenVPN clients and profiles"
+    echo "  23) Remove ALL Xray clients and profiles"
+    echo "  24) Quit"
     echo "================================================"
     read -rp "Choice: " choice
     case "$choice" in
@@ -1169,7 +1176,14 @@ main() {
         exec 200>&-
         python3 "$SCRIPT_DIR/wireguard-port.py" "$WG_IFACE" "$CONFIGS_DIR" "${WG_CLIENT_EXPORT_DIR:-/root/wireguard-clients}" || echo "Port change did not complete; review the message above." >&2
         ;;
-      21) echo "Bye."; exit 0 ;;
+      21|22)
+        exec 200>&-
+        protocol=wireguard
+        [[ "$choice" == 21 ]] || protocol=openvpn
+        python3 "$SCRIPT_DIR/vpn-client-purge.py" "$protocol" "$WG_IFACE" "$CONFIGS_DIR" "${WG_CLIENT_EXPORT_DIR:-/root/wireguard-clients}" "$VPS_NAME" || echo "Bulk removal did not complete; review the message above." >&2
+        ;;
+      23) xray_action purge-all ;;
+      24) echo "Bye."; exit 0 ;;
       *) echo "Invalid choice." ;;
     esac
   done

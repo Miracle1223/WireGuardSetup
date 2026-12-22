@@ -115,3 +115,13 @@ On a disposable Ubuntu VPS with WireGuard and OpenVPN installed, verify:
 - Both firewall address families are active after restart and firewall reload.
 - Unauthenticated fallback cannot be abused beyond the intended rate policy.
 - Actual connectivity from intended client networks and performance are suitable.
+
+## Remove every Xray client
+
+In `sudo bash vpn-manager.sh`, select option 23 (or option 9 in the standalone
+Xray manager), then type `REMOVE ALL XRAY`. The operation clears the client
+list, validates/restarts only Xray, and deletes saved VLESS links matching the
+server's public key. The server key, port, alias metadata and other VPNs remain.
+Existing backups/logs and copies on user devices remain; their credentials are
+no longer usable after successful revocation. If Xray restart fails the prior
+configuration is restored and profile files are not removed.

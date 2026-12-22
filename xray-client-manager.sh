@@ -11,7 +11,7 @@ action() {
         add|export)
             read -rp 'Client name: ' name
             python3 xray-config.py "$1" "$name" ;;
-        list|export-all) python3 xray-config.py "$1" ;;
+        list|export-all|purge-all) python3 xray-config.py "$1" ;;
         revoke)
             read -rp 'Client name: ' name
             read -rp "Revoke $name [y/N]? " yes
@@ -28,7 +28,7 @@ if (($#)); then
     exit
 fi
 while true; do
-    printf '\nXray backup client manager\n1) Add client\n2) List clients\n3) Revoke client\n4) Export client link\n5) Show service status\n6) Generate missing preset clients\n7) Exit\n8) Refresh all profile aliases\n'
+    printf '\nXray backup client manager\n1) Add client\n2) List clients\n3) Revoke client\n4) Export client link\n5) Show service status\n6) Generate missing preset clients\n7) Exit\n8) Refresh all profile aliases\n9) Remove ALL Xray clients\n'
     read -rp 'Select: ' choice || exit 0
     case "$choice" in
         1) action add || true ;;
@@ -39,6 +39,7 @@ while true; do
         6) action bulk || true ;;
         7) exit 0 ;;
         8) action export-all || true ;;
+        9) action purge-all || true ;;
         *) echo 'Invalid option.' ;;
     esac
 done
