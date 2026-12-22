@@ -185,3 +185,7 @@ for script in wireguard-install.sh wireguard-firewall.sh wg-client-manager.sh wg
 done
 bash tests/test-wireguard-firewall.sh
 ```
+
+## Optional Xray backup (experimental)
+
+See [XRAY-README.md](XRAY-README.md) for the separate VLESS + REALITY installer, client manager, security model and staging checklist. Existing WireGuard and OpenVPN installation paths are unchanged.
