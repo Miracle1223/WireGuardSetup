@@ -67,7 +67,7 @@ bash vpn-manager.sh
 Choose option 1 for an individual WireGuard client, 2 for all missing standard
 WireGuard profiles, 3 to list profiles, 4 to revoke, 5 for an encrypted
 administrative archive, 6 for server information, or 11 to audit peers.
-Options 7–10 manage OpenVPN. Options 12–19 manage Xray, and option 20 exits. The old wg-client-manager.sh command is a compatibility wrapper. Bulk generation does not replace
+Options 7–10 manage OpenVPN. Options 12–19 manage Xray, and option 21 exits. The old wg-client-manager.sh command is a compatibility wrapper. Bulk generation does not replace
 existing profiles. Review orphaned peers before revoking anything.
 
 ### Local configuration
@@ -191,3 +191,37 @@ bash tests/test-wireguard-firewall.sh
 See [XRAY-README.md](XRAY-README.md) for the separate VLESS + REALITY installer, client manager, security model and staging checklist. Existing WireGuard and OpenVPN installation paths are unchanged.
 
 The unified VPN Manager reads the existing local VPS_NAME and uses it for Xray profile aliases (username-servername). Use option 18 to refresh existing Xray links without changing credentials or restarting Xray.
+
+## Change the WireGuard UDP port
+
+Connect through direct SSH or the provider console (not through WireGuard), and
+run `sudo bash vpn-manager.sh`, option **20**. It shows the current port,
+successful changes recorded for this interface, and a suggested locally
+available port in 20000–29999 not previously recorded. Older history cannot be
+reconstructed; it starts when this feature is used. Press Enter to accept the
+suggestion or enter a different port. The suggestion is not a guarantee of
+external reachability or firewall acceptance.
+
+Allow the new UDP port in the VPS provider firewall before confirming. The
+repository's managed PostDown/PostUp hooks remove the old host firewall rule
+and install the new one. The transaction checks the active service and port,
+updates ListenPort, both hooks, installer params and matching saved WireGuard
+profiles, then starts WireGuard and verifies the new listener. It does not
+change server/client keys, peer IPs, OpenVPN or Xray. Profiles are selected by
+matching the server public key, in the manager's CONFIGS_DIR and the installer's
+WG_CLIENT_EXPORT_DIR (default /root/wireguard-clients). Other servers' profiles
+and non-WireGuard files are untouched. Client profiles elsewhere, archived
+copies, and already-imported client connections are not automatically updated;
+redistribute/reimport the refreshed files.
+
+Private backups are stored under /etc/wireguard/port-backups/ and successful
+port-change history under /etc/wireguard/port-history/. A detected failure
+attempts to restore configuration files and restart the old port; an incomplete
+rollback requires manual inspection using the backup manifest. Legacy or
+custom firewall hooks, mismatched live settings, occupied ports and SaveConfig
+are rejected rather than guessed. Only the repository's managed systemd
+WireGuard service with a simple interface name is supported.
+
+Offline regression: `python3 tests/test-wireguard-port.py`. Staging verification
+with real systemd, WireGuard and firewall hooks is required before production
+use; do not interrupt the operation or reboot while it runs.
