@@ -67,7 +67,7 @@ bash vpn-manager.sh
 Choose option 1 for an individual WireGuard client, 2 for all missing standard
 WireGuard profiles, 3 to list profiles, 4 to revoke, 5 for an encrypted
 administrative archive, 6 for server information, or 11 to audit peers.
-Options 7–10 manage OpenVPN. Options 12–19 manage Xray, and option 21 exits. The old wg-client-manager.sh command is a compatibility wrapper. Bulk generation does not replace
+Options 7–10 manage OpenVPN. Options 12–19 manage Xray, and option 24 exits. The old wg-client-manager.sh command is a compatibility wrapper. Bulk generation does not replace
 existing profiles. Review orphaned peers before revoking anything.
 
 ### Local configuration
@@ -225,3 +225,38 @@ WireGuard service with a simple interface name is supported.
 Offline regression: `python3 tests/test-wireguard-port.py`. Staging verification
 with real systemd, WireGuard and firewall hooks is required before production
 use; do not interrupt the operation or reboot while it runs.
+
+## Remove all clients for one VPN protocol
+
+**Destructive:** use a direct SSH/provider console and run `sudo bash vpn-manager.sh`.
+Choose option **21** (WireGuard), **22** (OpenVPN), or **23** (Xray). Each action
+shows its scope and requires typing the exact confirmation phrase (e.g.
+`REMOVE ALL WIREGUARD`). Choosing an option alone does not remove anything.
+
+- WireGuard: remove all configured and live peers (including unmanaged peers)
+  and matching single-peer profiles from the manager and installer profile
+  directories. Keep the interface, server key, port, firewall and parameters.
+  If live synchronization fails, restart the no-peer configuration; stop the
+  service if revocation cannot be verified.
+- OpenVPN: repository-managed **PKI/CRL mode only**. Stop the OpenVPN service,
+  revoke all valid client certificates (not the server certificate), publish
+  the regenerated CRL, delete matching inline-certificate profiles, known
+  client private keys/requests and client IP assignments, then restart.
+  Preserve the CA, server certificate, public certificate records and CRL so
+  revoked clients cannot reconnect. On partial failure, OpenVPN stays stopped
+  until the operator reviews the PKI and CRL. Fingerprint/custom auth mode is
+  refused rather than guessed.
+- Xray: clear all client UUIDs, restart only Xray using the existing rollback
+  implementation and delete matching saved VLESS links. Retain server keys.
+
+No other VPN service is intentionally stopped or changed. Existing GPG archives,
+port backups, logs, revoked certificate records, external copies, custom output
+directories and downloaded client profiles are not erased. Historical copies
+may contain credentials or client names: keep protected or review separately.
+Deleting files is not secure disk erasure. The preset username list is retained
+for creating new clients. Do not run separate installers/renewals concurrently.
+
+Run offline tests with `python3 tests/test-vpn-client-purge.py`. Test all three
+actions on a disposable staging VPS, verifying zero authorized clients,
+failed reconnection of old profiles and successful creation of new clients
+before using in production.
