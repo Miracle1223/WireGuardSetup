@@ -1140,7 +1140,8 @@ main() {
     echo "  17) Show Xray service status"
     echo "  18) Refresh ALL Xray profile aliases"
     echo "  19) Install Xray backup"
-    echo "  20) Quit"
+    echo "  20) Change WireGuard server port and update client profiles"
+    echo "  21) Quit"
     echo "================================================"
     read -rp "Choice: " choice
     case "$choice" in
@@ -1163,7 +1164,12 @@ main() {
       17) xray_action status ;;
       18) xray_action export-all ;;
       19) WG_CLIENT_MANAGER_CONFIG="$MANAGER_CONFIG" bash "$SCRIPT_DIR/xray-install.sh" || echo "Xray installation failed; inspect the message above." >&2 ;;
-      20) echo "Bye."; exit 0 ;;
+      20)
+        # The Python transaction obtains the same shared lock itself.
+        exec 200>&-
+        python3 "$SCRIPT_DIR/wireguard-port.py" "$WG_IFACE" "$CONFIGS_DIR" "${WG_CLIENT_EXPORT_DIR:-/root/wireguard-clients}" || echo "Port change did not complete; review the message above." >&2
+        ;;
+      21) echo "Bye."; exit 0 ;;
       *) echo "Invalid choice." ;;
     esac
   done
