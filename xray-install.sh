@@ -21,6 +21,8 @@ fi
 read -rp 'REALITY target TLS hostname (public DNS name, port 443): ' target
 read -rp 'First customer name: ' customer
 python3 xray-config.py validate "$endpoint" "$target" "$customer"
+server_name=$(python3 xray-config.py server-name)
+echo "Xray profile alias: ${customer}-${server_name}"
 echo "Will install a separate Xray service on TCP $port; WireGuard and OpenVPN are not changed."
 read -rp 'Continue [y/N]? ' answer
 [[ $answer == y || $answer == Y ]] || exit 0
@@ -46,7 +48,7 @@ useradd --system --user-group --no-create-home --shell /usr/sbin/nologin xraybac
 install -d -o root -g xraybackup -m 0750 "$state"
 install -d -o root -g root -m 0700 /root/xray-client-manager
 install -m 0755 -o root -g root xray-firewall.sh /usr/local/sbin/xray-backup-firewall
-python3 xray-config.py init "$endpoint" "$port" "$target" "$customer"
+python3 xray-config.py init "$endpoint" "$port" "$target" "$customer" "$server_name"
 cat >"$unit" <<'UNIT'
 [Unit]
 Description=Independent Xray backup proxy
