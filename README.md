@@ -190,7 +190,7 @@ bash tests/test-wireguard-firewall.sh
 
 See [XRAY-README.md](XRAY-README.md) for the separate VLESS + REALITY installer, client manager, security model and staging checklist. Existing WireGuard and OpenVPN installation paths are unchanged.
 
-The unified VPN Manager reads the existing local VPS_NAME and uses it for Xray profile aliases (username-servername). Use option 18 to refresh existing Xray links without changing credentials or restarting Xray.
+The unified VPN Manager reads the existing local VPS_NAME and uses it for Xray profile aliases (`username-servername`) and filenames (`username-servername.txt`). Use option 18 to refresh existing Xray links and migrate matching legacy filenames without changing credentials or restarting Xray.
 
 ## Change the WireGuard UDP port
 

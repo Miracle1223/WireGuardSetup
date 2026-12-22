@@ -10,7 +10,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlencode, quote, urlsplit, parse_qs
+from urllib.parse import urlencode, quote, urlsplit, parse_qs, unquote
 import uuid
 
 STATE = Path("/etc/xray-backup")
@@ -68,7 +68,7 @@ def resolve_server_name(meta, path=None):
         return validate_server_name(entries[0])
     if meta.get("server_name"):
         return validate_server_name(meta["server_name"])
-    print("Server name for Xray profile aliases (e.g. Kansas-1): ", end="", file=sys.stderr, flush=True)
+    print("Server name for Xray profile aliases and filenames (e.g. Kansas-1): ", end="", file=sys.stderr, flush=True)
     return validate_server_name(input().strip())
 
 
@@ -128,6 +128,11 @@ def build_config(port, target, private_key, short_id, first):
     }
 
 
+def profile_alias(meta, item):
+    validate_name(item["email"])
+    return f"{item['email']}-{validate_server_name(meta['server_name'])}"
+
+
 def link(cfg, meta, item):
     inbound = cfg["inbounds"][0]
     reality = inbound["streamSettings"]["realitySettings"]
@@ -136,7 +141,7 @@ def link(cfg, meta, item):
         "flow": item["flow"], "sni": reality["serverNames"][0],
         "fp": "chrome", "pbk": meta["public_key"], "sid": reality["shortIds"][0],
     })
-    alias = f"{item['email']}-{validate_server_name(meta['server_name'])}"
+    alias = profile_alias(meta, item)
     return f"vless://{item['id']}@{meta['endpoint']}:{inbound['port']}?{query}#{quote(alias, safe='')}"
 
 
@@ -172,9 +177,46 @@ def check_config(cfg):
         os.unlink(name)
 
 
+def profile_uri(path):
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        uri = urlsplit(path.read_text().strip())
+        return uri if uri.scheme == "vless" else None
+    except (UnicodeError, ValueError):
+        return None
+
+
+def matches_client(uri, meta, item):
+    return (uri is not None and uri.username == item["id"]
+            and parse_qs(uri.query).get("pbk") == [meta["public_key"]])
+
+
+def export_path(meta, item):
+    filename = PROFILES / (profile_alias(meta, item) + ".txt")
+    if filename.is_symlink() or (filename.exists()
+            and not matches_client(profile_uri(filename), meta, item)):
+        raise ValueError(f"Profile filename already occupied by another file: {filename}")
+    return filename
+
+
+def client_profile_paths(meta, item, managed_only=False):
+    for path in PROFILES.glob("*.txt"):
+        uri = profile_uri(path)
+        if matches_client(uri, meta, item):
+            if not managed_only or path.stem in (item["email"], unquote(uri.fragment)):
+                yield path
+
+
 def export(cfg, meta, item):
-    filename = PROFILES / (item["email"] + ".txt")
+    filename = export_path(meta, item)
+    old_paths = list(client_profile_paths(meta, item, managed_only=True))
     atomic_write(filename, link(cfg, meta, item) + "\n")
+    # Only remove verified exports after the new file is safely written.
+    for old_path in old_paths:
+        if old_path != filename:
+            old_path.unlink()
+            print(f"Replaced old profile: {old_path}")
     print(f"Profile written: {filename}")
 
 
@@ -218,6 +260,7 @@ def main(args):
         item = client(name)
         cfg = build_config(port, target, private, secrets.token_hex(8), item)
         meta = {"endpoint": endpoint, "public_key": public, "server_name": server_name}
+        export_path(meta, item)
         check_config(cfg)
         atomic_write(CONFIG, dump(cfg), 0o640, grp.getgrnam("xraybackup").gr_gid)
         atomic_write(META, dump(meta))
@@ -251,9 +294,11 @@ def main(args):
         return
     if cmd == "export-all":
         ensure_server_name(meta)
-        for item in clients:
+        # Migrate longer legacy usernames first to avoid collisions with shorter
+        # users whose new filename equals another user's old filename.
+        for item in sorted(clients, key=lambda item: len(item["email"]), reverse=True):
             export(cfg, meta, item)
-        print("All client links refreshed without changing credentials or restarting Xray.")
+        print("All client links and filenames refreshed without changing credentials or restarting Xray.")
         return
     if cmd == "bulk":
         filename, = values
@@ -273,6 +318,8 @@ def main(args):
             print("No missing clients.")
             return
         ensure_server_name(meta)
+        for item in added:
+            export_path(meta, item)
         clients.extend(added)
         live_update(old, cfg)
         for item in added:
@@ -293,15 +340,18 @@ def main(args):
             raise ValueError("Client exists; use export instead.")
         ensure_server_name(meta)
         item = client(name)
+        export_path(meta, item)
         clients.append(item)
         live_update(old, cfg)
         export(cfg, meta, item)
     elif cmd == "revoke":
         if found is None:
             raise ValueError("Unknown client.")
+        paths = list(client_profile_paths(meta, found))
         clients.remove(found)
         live_update(old, cfg)
-        (PROFILES / (name + ".txt")).unlink(missing_ok=True)
+        for path in paths:
+            path.unlink()
         print("Client revoked.")
     else:
         raise ValueError("Unknown operation.")

@@ -76,6 +76,81 @@ class TestConfig(unittest.TestCase):
             self.assertTrue(x.link(cfg, meta, first).endswith("#miracle-Tokyo-2"))
             self.assertEqual(cfg["inbounds"][0]["settings"]["clients"], [first, second])
 
+    def test_export_filename_and_legacy_migration(self):
+        item = x.client("miracle")
+        cfg = x.build_config(443, "example.org", "A"*43, "0123456789abcdef", item)
+        meta = {"endpoint": "203.0.113.10", "public_key": "B"*43, "server_name": "Tokyo-2"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(x, "PROFILES", Path(tmp)), \
+             patch.object(x.os, "fchown"):
+            legacy = Path(tmp) / "miracle.txt"
+            prior = Path(tmp) / "miracle-Kansas-1.txt"
+            legacy.write_text(x.link(cfg, meta, item) + "\n")
+            prior.write_text(x.link(cfg, dict(meta, server_name="Kansas-1"), item) + "\n")
+            x.export(cfg, meta, item)
+            new = Path(tmp) / "miracle-Tokyo-2.txt"
+            self.assertEqual(new.read_text(), x.link(cfg, meta, item) + "\n")
+            self.assertEqual(new.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(legacy.exists())
+            self.assertFalse(prior.exists())
+            x.export(cfg, meta, item)
+            self.assertEqual(list(Path(tmp).glob("*.txt")), [new])
+
+    def test_export_collision_does_not_overwrite_or_remove_legacy(self):
+        item = x.client("miracle")
+        cfg = x.build_config(443, "example.org", "A"*43, "0123456789abcdef", item)
+        meta = {"endpoint": "203.0.113.10", "public_key": "B"*43, "server_name": "Tokyo-2"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(x, "PROFILES", Path(tmp)):
+            legacy = Path(tmp) / "miracle.txt"
+            legacy.write_text(x.link(cfg, meta, item))
+            dest = Path(tmp) / "miracle-Tokyo-2.txt"
+            dest.write_text("unrelated")
+            with self.assertRaises(ValueError):
+                x.export(cfg, meta, item)
+            self.assertEqual(dest.read_text(), "unrelated")
+            self.assertTrue(legacy.exists())
+
+    def test_revoke_removes_both_names_but_preserves_other_clients(self):
+        item = x.client("miracle")
+        other = x.client("other")
+        cfg = x.build_config(443, "example.org", "A"*43, "0123456789abcdef", item)
+        cfg["inbounds"][0]["settings"]["clients"].append(other)
+        meta = {"endpoint": "203.0.113.10", "public_key": "B"*43, "server_name": "Tokyo-2"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(x, "PROFILES", Path(tmp)), \
+             patch.object(x, "load", return_value=(cfg, meta)), \
+             patch.object(x.os, "geteuid", return_value=0), \
+             patch.object(x, "live_update") as update:
+            for name in ("miracle.txt", "miracle-Tokyo-2.txt"):
+                (Path(tmp) / name).write_text(x.link(cfg, meta, item))
+            unrelated = Path(tmp) / "other.txt"
+            unrelated.write_text(x.link(cfg, meta, other))
+            x.main(["revoke", "miracle"])
+            update.assert_called_once()
+            self.assertEqual(list(Path(tmp).glob("*.txt")), [unrelated])
+            self.assertEqual(cfg["inbounds"][0]["settings"]["clients"], [other])
+
+    def test_refresh_migrates_colliding_legacy_names(self):
+        first = x.client("miracle")
+        second = x.client("miracle-Tokyo-2")
+        cfg = x.build_config(443, "example.org", "A"*43, "0123456789abcdef", first)
+        cfg["inbounds"][0]["settings"]["clients"].append(second)
+        meta = {"endpoint": "203.0.113.10", "public_key": "B"*43, "server_name": "Tokyo-2"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(x, "PROFILES", Path(tmp)), \
+             patch.object(x.os, "fchown"), \
+             patch.object(x.os, "geteuid", return_value=0), \
+             patch.object(x, "load", return_value=(cfg, meta)), \
+             patch.object(x, "ensure_server_name"), \
+             patch.object(x, "live_update") as update:
+            for item in (first, second):
+                (Path(tmp) / (item["email"] + ".txt")).write_text(x.link(cfg, meta, item))
+            x.main(["export-all"])
+            update.assert_not_called()
+            for item in (first, second):
+                self.assertEqual((Path(tmp) / (item["email"] + "-Tokyo-2.txt")).read_text().strip(), x.link(cfg, meta, item))
+            self.assertFalse((Path(tmp) / "miracle.txt").exists())
+
     def test_unique_credentials(self):
         self.assertNotEqual(x.client("one")["id"], x.client("two")["id"])
 

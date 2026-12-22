@@ -1142,7 +1142,7 @@ main() {
     echo "  15) Revoke an Xray client"
     echo "  16) Export an Xray client link"
     echo "  17) Show Xray service status"
-    echo "  18) Refresh ALL Xray profile aliases"
+    echo "  18) Refresh ALL Xray profile aliases and filenames"
     echo "  19) Install Xray backup"
     echo "  20) Change WireGuard server port and update client profiles"
     echo "  21) Remove ALL WireGuard clients and profiles"

@@ -28,7 +28,7 @@ if (($#)); then
     exit
 fi
 while true; do
-    printf '\nXray backup client manager\n1) Add client\n2) List clients\n3) Revoke client\n4) Export client link\n5) Show service status\n6) Generate missing preset clients\n7) Exit\n8) Refresh all profile aliases\n9) Remove ALL Xray clients\n'
+    printf '\nXray backup client manager\n1) Add client\n2) List clients\n3) Revoke client\n4) Export client link\n5) Show service status\n6) Generate missing preset clients\n7) Exit\n8) Refresh all profile aliases and filenames\n9) Remove ALL Xray clients\n'
     read -rp 'Select: ' choice || exit 0
     case "$choice" in
         1) action add || true ;;
