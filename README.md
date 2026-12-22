@@ -61,13 +61,13 @@ the installer. If stopping fails, inspect the journal before proceeding.
 
 ```bash
 cd ~/WireGuardSetup
-bash wg-client-manager.sh
+bash vpn-manager.sh
 ```
 
 Choose option 1 for an individual WireGuard client, 2 for all missing standard
 WireGuard profiles, 3 to list profiles, 4 to revoke, 5 for an encrypted
 administrative archive, 6 for server information, or 11 to audit peers.
-Options 7–10 manage OpenVPN; option 12 exits. Bulk generation does not replace
+Options 7–10 manage OpenVPN. Options 12–19 manage Xray, and option 20 exits. The old wg-client-manager.sh command is a compatibility wrapper. Bulk generation does not replace
 existing profiles. Review orphaned peers before revoking anything.
 
 ### Local configuration
@@ -180,7 +180,7 @@ customer/device.
 Run syntax checks and the firewall regression suite on an isolated test VPS:
 
 ```bash
-for script in wireguard-install.sh wireguard-firewall.sh wg-client-manager.sh wg-client-manager-configure.sh openvpn-install.sh; do
+for script in wireguard-install.sh wireguard-firewall.sh vpn-manager.sh wg-client-manager.sh wg-client-manager-configure.sh openvpn-install.sh; do
   bash -n "$script" || exit 1
 done
 bash tests/test-wireguard-firewall.sh
@@ -189,3 +189,5 @@ bash tests/test-wireguard-firewall.sh
 ## Optional Xray backup (experimental)
 
 See [XRAY-README.md](XRAY-README.md) for the separate VLESS + REALITY installer, client manager, security model and staging checklist. Existing WireGuard and OpenVPN installation paths are unchanged.
+
+The unified VPN Manager reads the existing local VPS_NAME and uses it for Xray profile aliases (username-servername). Use option 18 to refresh existing Xray links without changing credentials or restarting Xray.
