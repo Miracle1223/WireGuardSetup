@@ -44,6 +44,42 @@ def validate(endpoint, target, name):
     validate_name(name)
 
 
+def validate_server_name(name):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise ValueError("Server name must be 1–64 letters, digits, underscores or hyphens.")
+    return name
+
+
+def manager_config():
+    return Path(os.environ.get("WG_CLIENT_MANAGER_CONFIG") or
+                Path(__file__).resolve().with_name("wg-client-manager.local.conf"))
+
+
+def resolve_server_name(meta, path=None):
+    """Prefer the shared VPS name; never source the configuration as shell code."""
+    path = Path(path) if path is not None else manager_config()
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked manager configuration: {path}")
+    if path.is_file():
+        entries = [line.split("=", 1)[1] for line in path.read_text().splitlines()
+                   if line.startswith("VPS_NAME=")]
+        if len(entries) != 1:
+            raise ValueError("Expected exactly one VPS_NAME= line in manager configuration.")
+        return validate_server_name(entries[0])
+    if meta.get("server_name"):
+        return validate_server_name(meta["server_name"])
+    print("Server name for Xray profile aliases (e.g. Kansas-1): ", end="", file=sys.stderr, flush=True)
+    return validate_server_name(input().strip())
+
+
+def ensure_server_name(meta):
+    name = resolve_server_name(meta)
+    if meta.get("server_name") != name:
+        meta["server_name"] = name
+        atomic_write(META, dump(meta))
+    return name
+
+
 def parse_keys(output):
     result = {}
     for line in output.splitlines():
@@ -100,7 +136,8 @@ def link(cfg, meta, item):
         "flow": item["flow"], "sni": reality["serverNames"][0],
         "fp": "chrome", "pbk": meta["public_key"], "sid": reality["shortIds"][0],
     })
-    return f"vless://{item['id']}@{meta['endpoint']}:{inbound['port']}?{query}#{quote(item['email'], safe='')}"
+    alias = f"{item['email']}-{validate_server_name(meta['server_name'])}"
+    return f"vless://{item['id']}@{meta['endpoint']}:{inbound['port']}?{query}#{quote(alias, safe='')}"
 
 
 def atomic_write(path, data, mode=0o600, group=0):
@@ -163,10 +200,14 @@ def main(args):
     if cmd == "validate":
         validate(*values)
         return
+    if cmd == "server-name":
+        print(resolve_server_name({}))
+        return
     if os.geteuid() != 0:
         raise PermissionError("Run as root.")
     if cmd == "init":
-        endpoint, port, target, name = values
+        endpoint, port, target, name, server_name = values
+        validate_server_name(server_name)
         validate(endpoint, target, name)
         port = int(port)
         if not 1 <= port <= 65535:
@@ -176,7 +217,7 @@ def main(args):
         private, public = parse_keys(subprocess.check_output([XRAY, "x25519"], text=True))
         item = client(name)
         cfg = build_config(port, target, private, secrets.token_hex(8), item)
-        meta = {"endpoint": endpoint, "public_key": public}
+        meta = {"endpoint": endpoint, "public_key": public, "server_name": server_name}
         check_config(cfg)
         atomic_write(CONFIG, dump(cfg), 0o640, grp.getgrnam("xraybackup").gr_gid)
         atomic_write(META, dump(meta))
@@ -187,6 +228,12 @@ def main(args):
     if cmd == "list":
         for item in clients:
             print(item["email"])
+        return
+    if cmd == "export-all":
+        ensure_server_name(meta)
+        for item in clients:
+            export(cfg, meta, item)
+        print("All client links refreshed without changing credentials or restarting Xray.")
         return
     if cmd == "bulk":
         filename, = values
@@ -205,6 +252,7 @@ def main(args):
         if not added:
             print("No missing clients.")
             return
+        ensure_server_name(meta)
         clients.extend(added)
         live_update(old, cfg)
         for item in added:
@@ -216,12 +264,14 @@ def main(args):
     if cmd == "export":
         if found is None:
             raise ValueError("Unknown client.")
+        ensure_server_name(meta)
         export(cfg, meta, found)
         return
     old = json.loads(json.dumps(cfg))
     if cmd == "add":
         if found is not None:
             raise ValueError("Client exists; use export instead.")
+        ensure_server_name(meta)
         item = client(name)
         clients.append(item)
         live_update(old, cfg)
@@ -240,6 +290,6 @@ def main(args):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, EOFError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"Xray operation failed: {exc}", file=sys.stderr)
         sys.exit(1)
