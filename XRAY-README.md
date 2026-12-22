@@ -18,7 +18,7 @@ sudo bash xray-install.sh
 
 The installer asks for a public IPv4 endpoint or hostname, an available TCP
 port (default 443), a separate public TLS target hostname, and an initial
-client name. Choose a target you are authorized to use, which supports TLS 1.3
+client name. The installer reads the shared VPS_NAME from the existing manager config, or asks for a server name if it does not exist. Choose a target you are authorized to use, which supports TLS 1.3
 and HTTP/2. It must be reachable from the server. The installer does not change
 existing host/provider inbound rules; explicitly allow the selected TCP port
 where required, without changing the SSH, WireGuard or OpenVPN rules.
@@ -37,15 +37,24 @@ uninstall automation are deliberately not included in this initial version.
 ## Manage users
 
 ```bash
-sudo bash xray-client-manager.sh
+sudo bash vpn-manager.sh
 ```
 
-Add, list, revoke, export a client link, inspect service status, or generate all
+Options 12–19 add, list, revoke, export a client link, inspect service status, refresh aliases, install Xray, or generate all
 missing usernames from the existing `wg-client-manager.local.conf`. Bulk generation
 reads the USERNAMES field without executing the file and doesn't replace existing
 users. Add/revoke/bulk validate the proposed Xray configuration and restart only
 Xray; connected Xray users may briefly disconnect. If restart fails, the previous
 configuration is restored and another restart is attempted.
+
+The Xray connection alias is now `username-servername`, using the existing
+`VPS_NAME` (for example `miracle-Kansas-1`). On an already-installed server,
+option 18 re-exports every existing profile with the corrected alias; it
+preserves UUIDs, server keys, original filenames, and the running service.
+Users must reimport the refreshed URI (or rename their existing profile
+locally). If no shared manager config exists and the server has no saved name,
+the Xray helper prompts for it. Standalone manager remains available as
+`sudo bash xray-client-manager.sh`.
 
 Profiles are private VLESS URIs saved separately in
 `/root/xray-client-manager/<name>.txt`. Import the URI into an up-to-date
@@ -87,7 +96,7 @@ entire server/IP outage must not affect both protocols.
 ## Tests and staging
 
 ```bash
-for script in xray-install.sh xray-firewall.sh xray-client-manager.sh; do
+for script in vpn-manager.sh wg-client-manager.sh xray-install.sh xray-firewall.sh xray-client-manager.sh; do
   bash -n "$script" || exit 1
 done
 python3 tests/test-xray-config.py
